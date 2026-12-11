@@ -49,6 +49,12 @@ type fzfResultMsg struct {
 	dir  string
 }
 
+type sha256ResultMsg struct {
+	path string
+	hash string
+	err  error
+}
+
 // batLine represents a single rendered line from bat, with per-segment ANSI styling.
 type batLine struct {
 	raw   string // the raw string with embedded ANSI codes (for lipgloss rendering)
@@ -144,6 +150,9 @@ type App struct {
 	infoFi     os.FileInfo
 	infoMode   os.FileMode
 	infoCursor int
+
+	infoSHA256     string
+	infoSHA256Busy bool
 
 	showPreview     bool
 	previewPath     string
@@ -266,6 +275,17 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case fzfResultMsg:
 		a.handleFzfResult(msg)
+		return a, nil
+
+	case sha256ResultMsg:
+		if a.showInfo && msg.path == a.infoPath {
+			a.infoSHA256Busy = false
+			if msg.err != nil {
+				a.setFlash(fmt.Sprintf("sha256: %v", msg.err))
+			} else {
+				a.infoSHA256 = msg.hash
+			}
+		}
 		return a, nil
 
 	case tea.MouseMsg:
@@ -1377,6 +1397,8 @@ func (a *App) handleInfo() (tea.Model, tea.Cmd) {
 	a.infoFi = fi
 	a.infoMode = fi.Mode()
 	a.infoCursor = 0
+	a.infoSHA256 = ""
+	a.infoSHA256Busy = false
 	return a, nil
 }
 
@@ -1566,6 +1588,9 @@ func (a *App) handleInfoOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case " ":
 		a.togglePermBit(a.infoCursor)
+
+	case "s":
+		return a.computeInfoSHA256()
 
 	case "enter":
 		err := os.Chmod(a.infoPath, a.infoMode.Perm())

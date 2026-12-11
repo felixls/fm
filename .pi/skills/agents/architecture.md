@@ -19,7 +19,7 @@ internal/ui/pane.go         Per-pane list: ".." pseudo-entry, scroll offset, wid
                             truncation, emoji icons, du sizes, inArchive state
 internal/ui/overlay.go      Help (?) and Jobs (w) centered overlays
 internal/ui/info_overlay.go File info + interactive 9-bit rwx rwx rwx chmod editor
-                            (h/l move, space toggles, enter = os.Chmod, esc cancels)
+                            (h/l move, space toggles, s = SHA256 (dirs → content-tree digest), enter = os.Chmod, esc cancels)
 internal/ui/preview_overlay.go  2/3-screen preview: text/hex/hex+ascii; bat when installed;
                             IsBinary → hex+ascii, text >10 MB → hex
 internal/ui/input.go        Minimal text input (rename/mkdir/search)

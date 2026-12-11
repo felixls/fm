@@ -1,16 +1,24 @@
 package ui
 
 import (
+	"crypto/sha256"
 	"fmt"
+	"hash"
+	"io"
 	"os"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/felixls/fm/internal/model"
 )
+
+// infoRow is a label/value pair rendered in the info overlay.
+type infoRow struct{ label, value string }
 
 // permMasks maps permission bit indices (0-8) to their os.FileMode bits.
 // Order: owner rwx, group rwx, others rwx.
@@ -54,7 +62,9 @@ func (a *App) buildInfoContent() string {
 	labelStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#7FB3D5")).Bold(true)
 	valueStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#ABB7B7"))
 
-	rows := []struct{ label, value string }{
+	showSHA := canSHA256(fi)
+
+	rows := []infoRow{
 		{"Name", fi.Name()},
 		{"Path", a.infoPath},
 		{"Size", fmt.Sprintf("%s (%s bytes)", model.HumanSize(fi.Size()), strconv.FormatInt(fi.Size(), 10))},
@@ -62,6 +72,9 @@ func (a *App) buildInfoContent() string {
 		{"Owner", ownerStr},
 		{"Group", groupStr},
 		{"Links", strconv.FormatUint(nlink, 10)},
+	}
+	if showSHA {
+		rows = append(rows, infoRow{"SHA256", a.infoSHA256Value()})
 	}
 
 	maxLabel := 0
@@ -79,8 +92,11 @@ func (a *App) buildInfoContent() string {
 	sb.WriteString("\n")
 	sb.WriteString(a.renderPermEditor())
 	sb.WriteString("\n")
-	sb.WriteString(a.styles.OverlayHint.Render(
-		"←/→ or h/l move  space toggle  enter=apply  esc=cancel"))
+	hint := "←/→ or h/l move  space toggle  enter=apply  esc=cancel"
+	if showSHA {
+		hint = "←/→ or h/l move  space toggle  enter=apply  s=sha256  esc=cancel"
+	}
+	sb.WriteString(a.styles.OverlayHint.Render(hint))
 
 	return sb.String()
 }
@@ -149,6 +165,145 @@ func (a *App) togglePermBit(idx int) {
 	a.infoMode ^= permMasks[idx]
 }
 
+// canSHA256 reports whether the info overlay's "s" key can hash fi: regular
+// files, symlinks, and directories. Pipes, sockets, and devices cannot.
+func canSHA256(fi os.FileInfo) bool {
+	m := fi.Mode()
+	return m.IsRegular() || m&os.ModeSymlink != 0 || m.IsDir()
+}
+
+// infoSHA256Value returns the display value for the SHA256 row.
+func (a *App) infoSHA256Value() string {
+	switch {
+	case a.infoSHA256Busy:
+		return "calculating ..."
+	case a.infoSHA256 != "":
+		return a.infoSHA256
+	default:
+		return "not computed"
+	}
+}
+
+// computeInfoSHA256 starts a background SHA256 hash of the file shown in the
+// info overlay. The result is delivered as a sha256ResultMsg.
+func (a *App) computeInfoSHA256() (tea.Model, tea.Cmd) {
+	if a.infoSHA256Busy || a.infoFi == nil {
+		return a, nil
+	}
+	if !canSHA256(a.infoFi) {
+		a.setFlash("sha256: unsupported file type")
+		return a, nil
+	}
+	a.infoSHA256Busy = true
+	path := a.infoPath
+	fi := a.infoFi
+	return a, func() tea.Msg {
+		hash, err := hashInfoTarget(path, fi)
+		return sha256ResultMsg{path: path, hash: hash, err: err}
+	}
+}
+
+// hashInfoTarget hashes what the "s" key covers: directories become a
+// deterministic tree digest; symlinks are followed (like sha256sum), so a
+// symlink to a directory hashes that directory's tree.
+func hashInfoTarget(path string, fi os.FileInfo) (string, error) {
+	mode := fi.Mode()
+	if mode.IsDir() {
+		return hashDirSHA256(path)
+	}
+	if mode&os.ModeSymlink != 0 {
+		if st, err := os.Stat(path); err == nil && st.IsDir() {
+			return hashDirSHA256(path)
+		}
+	}
+	return hashFileSHA256(path)
+}
+
+// hashFileInto streams the file at path into h.
+func hashFileInto(h hash.Hash, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(h, f)
+	return err
+}
+
+// hashFileSHA256 streams the file at path through SHA-256 and returns the
+// hex-encoded digest.
+func hashFileSHA256(path string) (string, error) {
+	h := sha256.New()
+	if err := hashFileInto(h, path); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// hashDirSHA256 returns a deterministic digest of a directory tree (see
+// hashDirTree). It gives directories an sha256sum-style fingerprint of their
+// contents.
+func hashDirSHA256(dir string) (string, error) {
+	h := sha256.New()
+	if err := hashDirTree(h, dir); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// hashDirTree feeds the contents of dir into h. Entries are visited in sorted
+// order (os.ReadDir sorts by name), and each contributes a type marker, its
+// name, and its content: file bytes, the symlink target string, or a
+// recursive walk. Symlinks are never followed, so loops are impossible.
+// Permissions and timestamps are excluded: identical content yields the same
+// digest regardless of how or when it was copied.
+func hashDirTree(h hash.Hash, dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		name := e.Name()
+		path := filepath.Join(dir, name)
+
+		switch {
+		case info.IsDir():
+			if _, err := fmt.Fprintf(h, "d\x00%s\x00", name); err != nil {
+				return err
+			}
+			if err := hashDirTree(h, path); err != nil {
+				return err
+			}
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(h, "l\x00%s\x00%s\x00", name, target); err != nil {
+				return err
+			}
+		case info.Mode().IsRegular():
+			if _, err := fmt.Fprintf(h, "f\x00%s\x00", name); err != nil {
+				return err
+			}
+			if err := hashFileInto(h, path); err != nil {
+				return err
+			}
+		default:
+			// Pipes, sockets, and devices: hash the name only — opening
+			// them would block or yield unpredictable data.
+			if _, err := fmt.Fprintf(h, "o\x00%s\x00", name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // fileTypeStr returns a human-readable file type string.
 func fileTypeStr(fi os.FileInfo, path string) string {
 	mode := fi.Mode()
@@ -196,7 +351,7 @@ func uidGidNlink(fi os.FileInfo) (string, string, uint64) {
 		groupStr = fmt.Sprintf("%s (%s)", g.Name, gid)
 	}
 
-	return ownerStr, groupStr, uint64(stat.Nlink)
+	return ownerStr, groupStr, uint64(stat.Nlink) //nolint:unconvert // Nlink is uint32 on darwin, uint64 on linux
 }
 
 // permString returns the 9-character symbolic permission string (e.g. "rwxr-xr-x").
