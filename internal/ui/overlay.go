@@ -65,6 +65,12 @@ func (a *App) buildHelpContent() string {
 			{"g p", "git pull origin --recurse-submodules"},
 			{"g g", "Open lazygit"},
 		}},
+		{"AI", [][2]string{
+			{"A", "Toggle AI explanation panel (right pane)"},
+			{":", "Ask a question about the explained file"},
+			{"Ctrl+D / Ctrl+U", "Scroll the AI answer"},
+			{"A / Esc / Q", "Exit AI mode"},
+		}},
 		{"View & Other", [][2]string{
 			{".", "Toggle hidden files"},
 			{"D", "Toggle disk usage sizes"},

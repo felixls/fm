@@ -12,8 +12,8 @@ func TestParseSSHPath(t *testing.T) {
 	}{
 		{
 			name:      "simple SSH path",
-			input:     "monster:/root",
-			wantHost:  "monster",
+			input:     "myhost:/root",
+			wantHost:  "myhost",
 			wantPath:  "/root",
 			wantIsSSH: true,
 		},
@@ -33,8 +33,8 @@ func TestParseSSHPath(t *testing.T) {
 		},
 		{
 			name:      "SSH path root",
-			input:     "monster:/",
-			wantHost:  "monster",
+			input:     "myhost:/",
+			wantHost:  "myhost",
 			wantPath:  "/",
 			wantIsSSH: true,
 		},

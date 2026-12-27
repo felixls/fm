@@ -15,6 +15,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/felixls/fm/internal/ai"
 	"github.com/felixls/fm/internal/model"
 	"github.com/felixls/fm/internal/ops"
 )
@@ -98,6 +99,8 @@ const (
 	modeOpenConfirm
 	modeTarConfirm
 	modeSearch
+	modeAI
+	modeAIAsk
 )
 
 // maxOpenSize is the largest file size that opens in the editor without
@@ -166,6 +169,32 @@ type App struct {
 	duNeedsRecompute [2]bool
 
 	batAvailable bool
+
+	// AI panel state. aiDirCtx is only touched from the aiRun goroutine
+	// (one request in flight at a time); aiGen invalidates stale messages
+	// after cancellation or a new request.
+	aiActive     bool
+	aiClient     ai.Client
+	aiClientErr  error
+	aiCache      *ai.Cache
+	aiDirCtx     *ai.DirContext
+	aiBatches    []ai.FileBatch // memoized batch plan for aiBatchesDir
+	aiBatchesFP  string
+	aiBatchesDir string
+	aiTurns      []ai.Turn
+	aiSubject    string // path being explained
+	aiQuestion   string // question whose answer is streaming
+	aiAnswer     strings.Builder
+	aiBusy       bool
+	aiCancel     context.CancelFunc
+	aiChunkCh    chan string
+	aiGen        int
+	aiScroll     int
+	aiLineCount  int
+	aiFollow     bool   // keep the newest Q&A in view while a question streams
+	aiPending    string // path awaiting debounced explanation
+	aiPendingAt  time.Time
+	aiAskInput   textInput
 }
 
 // New creates a new App with the given left and right pane paths.
@@ -228,6 +257,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, a.computeDU(i))
 			}
 		}
+		if cmd := a.aiPendingCmd(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 		cmds = append(cmds, tickCmd())
 		return a, tea.Batch(cmds...)
 
@@ -288,6 +320,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 
+	case aiChunkMsg, aiChunksDoneMsg, aiDoneMsg:
+		return a.handleAIMsg(msg)
+
 	case tea.MouseMsg:
 		return a.handleMouse(msg)
 
@@ -325,6 +360,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a.handleTarConfirmKey(msg)
 		case modeSearch:
 			return a.handleSearchKey(msg)
+		case modeAI:
+			return a.handleAIKey(msg)
+		case modeAIAsk:
+			return a.handleAIAskKey(msg)
 		}
 	}
 
@@ -366,12 +405,57 @@ func (a *App) renderBase() string {
 
 	left := a.renderPane(0, leftW, paneHeight)
 	right := a.renderPane(1, rightW, paneHeight)
+	if a.aiActive {
+		right = a.renderAIPane(rightW, paneHeight)
+	}
 
 	panes := lipgloss.JoinHorizontal(lipgloss.Top, left, right)
 	status := a.renderStatus()
 	prompt := a.renderPrompt()
 
 	return panes + "\n" + status + "\n" + prompt
+}
+
+// handleWheel scrolls the AI panel, the preview overlay, or the active pane
+// in response to a wheel event. It reports whether the event was consumed.
+func (a *App) handleWheel(msg tea.MouseMsg) (bool, tea.Model) {
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		if a.aiActive {
+			a.aiFollow = false
+			if a.aiScroll > 0 {
+				a.aiScroll--
+			}
+			return true, a
+		}
+		if a.showPreview {
+			if a.previewOffset > 0 {
+				a.previewOffset--
+			}
+			return true, a
+		}
+		a.activePane().cursorUp()
+		return true, a
+
+	case tea.MouseButtonWheelDown:
+		if a.aiActive {
+			a.aiFollow = false
+			a.aiScroll++
+			return true, a
+		}
+		if a.showPreview {
+			totalLines := a.previewContentLines()
+			a.previewOffset++
+			a.clampPreviewOffset(totalLines)
+			return true, a
+		}
+		a.activePane().cursorDown()
+		return true, a
+
+	case tea.MouseButtonMiddle, tea.MouseButtonRight:
+		return true, a
+	}
+	return false, a
 }
 
 // --- Key handlers ---
@@ -494,6 +578,9 @@ func (a *App) handleBrowseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "P":
 		return a.handlePreview()
 
+	case "A":
+		return a.handleAIToggle()
+
 	case ".":
 		a.panes[0].showHidden = !a.panes[0].showHidden
 		a.panes[1].showHidden = a.panes[0].showHidden
@@ -577,30 +664,9 @@ func (a *App) pageActive(dir int) {
 // --- Mouse handling ---
 
 func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	// Scroll wheel: handle in preview overlay or active pane.
-	switch msg.Button {
-	case tea.MouseButtonWheelUp:
-		if a.showPreview {
-			if a.previewOffset > 0 {
-				a.previewOffset--
-			}
-			return a, nil
-		}
-		a.activePane().cursorUp()
-		return a, nil
-
-	case tea.MouseButtonWheelDown:
-		if a.showPreview {
-			totalLines := a.previewContentLines()
-			a.previewOffset++
-			a.clampPreviewOffset(totalLines)
-			return a, nil
-		}
-		a.activePane().cursorDown()
-		return a, nil
-
-	case tea.MouseButtonMiddle, tea.MouseButtonRight:
-		return a, nil
+	// Scroll wheel: AI panel, preview overlay, or active pane.
+	if handled, m := a.handleWheel(msg); handled {
+		return m, nil
 	}
 
 	// Ignore release and motion events.
@@ -636,8 +702,18 @@ func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return a, nil // clicked outside panes (status bar, prompt, etc.)
 	}
 
+	// In AI mode the right pane is the AI panel: clicks there do nothing
+	// and focus stays on the left pane.
+	if a.aiActive && paneIdx == 1 {
+		return a, nil
+	}
+
 	// Switch focus to clicked pane.
-	a.active = paneIdx
+	if a.aiActive {
+		a.active = 0
+	} else {
+		a.active = paneIdx
+	}
 	a.activePane().exitVisual()
 
 	// Calculate entry index from row.
@@ -1228,7 +1304,7 @@ func (a *App) handleRenameKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	if msg.Type == tea.KeyRunes {
+	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
 		for _, r := range msg.Runes {
 			a.renameInput.insert(r)
 		}
@@ -1291,7 +1367,7 @@ func (a *App) handleMkdirKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	if msg.Type == tea.KeyRunes {
+	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
 		for _, r := range msg.Runes {
 			a.mkdirInput.insert(r)
 		}
@@ -1469,7 +1545,7 @@ func (a *App) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
-	if msg.Type == tea.KeyRunes {
+	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
 		for _, r := range msg.Runes {
 			a.searchInput.insert(r)
 		}
@@ -1972,6 +2048,17 @@ func (a *App) renderPrompt() string {
 			a.styles.RenameLabel.Render("/"),
 			input,
 			a.styles.OverlayHint.Render("(enter=confirm, esc=cancel)"))
+
+	case modeAIAsk:
+		input := a.aiAskInput.Render(a.styles.RenameCursor)
+		return fmt.Sprintf(" %s %s  %s",
+			a.styles.RenameLabel.Render("ask:"),
+			input,
+			a.styles.OverlayHint.Render("(enter=ask, esc=cancel)"))
+
+	case modeAI:
+		return a.styles.OverlayHint.Render(
+			" j/k move  :=ask  ctrl+d/u scroll answer  A/esc/q exit AI")
 
 	default:
 		if a.activePane().visualMode {

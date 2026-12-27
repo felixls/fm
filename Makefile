@@ -37,6 +37,10 @@ test: ## Run all tests
 lint: ## Run golangci-lint
 	./bin/golangci-lint run ./...
 
+.PHONY: fmt
+fmt: ## Apply the golangci-lint formatters (gci, gofmt, gofumpt, goimports)
+	./bin/golangci-lint fmt ./...
+
 .PHONY: tidy
 tidy: ## Run go mod tidy
 	go mod tidy

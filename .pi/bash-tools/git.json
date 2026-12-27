@@ -1,0 +1,38 @@
+[
+  {
+    "name": "git_status",
+    "description": "Show the git working tree status",
+    "command": "git status --short",
+    "keywords": "git repo changes staged"
+  },
+  {
+    "name": "git_diff",
+    "description": "Show uncommitted changes as a diff",
+    "command": "git diff",
+    "keywords": "git changes diff patch unstaged"
+  },
+  {
+    "name": "git_diff_staged",
+    "description": "Show staged changes as a diff",
+    "command": "git diff --staged",
+    "keywords": "git changes diff staged index"
+  },
+  {
+    "name": "git_log",
+    "description": "Show the 20 most recent commits",
+    "command": "git log --oneline -20",
+    "keywords": "git history commits log"
+  },
+  {
+    "name": "git_branch",
+    "description": "List all branches with current branch marked",
+    "command": "git branch -a",
+    "keywords": "git branches list remote"
+  },
+  {
+    "name": "git_commit",
+    "description": "Show the most recent commit details",
+    "command": "git log -1 --stat",
+    "keywords": "git commit latest head"
+  }
+]

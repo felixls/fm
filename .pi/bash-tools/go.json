@@ -1,0 +1,65 @@
+[
+  {
+    "name": "make_install",
+    "description": "Install build tools into .bin folder",
+    "command": "make install",
+    "keywords": "tools install templ golangci-lint lint tailwindcss"
+  },
+  {
+    "name": "run_tests",
+    "description": "Run the project test suite",
+    "command": "make test",
+    "keywords": "test suite testing verify"
+  },
+  {
+    "name": "run_lint",
+    "description": "Run the project linter",
+    "command": "make lint",
+    "keywords": "lint style check format"
+  },
+  {
+    "name": "build_project",
+    "description": "Build the project",
+    "command": "make build",
+    "keywords": "build make compile assemble"
+  },
+  {
+    "name": "make_templ",
+    "description": "Build templates",
+    "command": "make templ",
+    "keywords": "build compile make templ templates"
+  },
+  {
+    "name": "make_tailwind",
+    "description": "Build tailwindcss styles",
+    "command": "make tailwind",
+    "keywords": "build compile make css tailwind tailwindcss"
+  },
+  {
+    "name": "go_mod_tidy",
+    "description": "Tidy Go module dependencies",
+    "command": "go mod tidy",
+    "keywords": "go module dependencies tidy vendor"
+  },
+  {
+    "name": "browser_open",
+    "description": "Open a URL in agent-browser",
+    "command": "agent-browser open",
+    "allowArgs": true,
+    "keywords": "browser open navigate agent-browser url"
+  },
+  {
+    "name": "browser_screenshot",
+    "description": "Take screenshot with agent-browser",
+    "command": "agent-browser screenshot",
+    "allowArgs": true,
+    "keywords": "browser screenshot agent-browser capture image"
+  },
+  {
+    "name": "browser_read",
+    "description": "Read page text with agent-browser",
+    "command": "agent-browser read",
+    "allowArgs": true,
+    "keywords": "browser read agent-browser fetch text"
+  }
+]

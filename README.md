@@ -23,6 +23,7 @@ A terminal dual-pane file manager inspired by Norton Commander, built with Go, b
 - **Auto-reload** — panes detect external directory changes and refresh automatically
 - **File icons** — directories, executables, symlinks, and regular files show emoji icons
 - **Vim-style keybindings** — yank, cut, paste, delete, rename, search
+- **AI panel** — press `A` to replace the right pane with an LLM explanation of the file under the cursor (purpose, per-function call stacks), ask follow-up questions with `:`, cached per project under `$HOME/.local/state/fm`
 
 ## Install
 
@@ -76,6 +77,7 @@ fm() {
 | `t` | Archive selected files/dirs into `.tar.gz` |
 | `i` | Show file info and edit permissions |
 | `P` | Preview file (text/hex modes) |
+| `A` | Toggle AI explanation panel (see [AI panel](#ai-panel)) |
 | `v` | Toggle visual selection mode |
 | `.` | Toggle hidden files (dotfiles) |
 | `D` | Toggle disk usage sizes for directories |
@@ -131,6 +133,76 @@ Press `D` to toggle du-style sizes for directories. Sizes are computed in backgr
 
 Press `s` to suspend the TUI and drop into `$SHELL` at the current directory. Exit the shell to return to fm.
 
+### AI panel
+
+Press `A` to open the AI panel: the right pane becomes a scrollable markdown
+explanation of the file (or directory) under the cursor — what the code does,
+each function's purpose, and its callers/callees. Directories get a shared
+context (listing + file contents + uncommitted git changes) that is reused
+across files in the same directory and rebuilt when files change.
+
+Every request also carries repo-wide context: the project root's describing
+documents (`README.md` first, then any other markdown) and the project layout
+(a tree of repo-relative paths) so the model knows where things live, and —
+when you ask a question — the contents of any files whose names match words
+in the question (e.g. asking "how does the cache work?" pulls in `cache.go`
+even from another directory).
+
+The current directory's own files join the context in batch sessions (one per
+128 KiB of file content) followed by a consolidation session that merges the
+partial answers — but only when the directory carries no docs of its own: a
+documented directory relies on its docs plus the listing and the tree. Batch
+plans are memoized per directory (rebuilt when its files change) and batch
+answers are cached individually, so navigating or re-explaining never re-reads
+what is unchanged.
+
+The directory listing is capped at 500 entries and the replayed Q&A history at
+the 12 most recent turns / 64 KiB, so a directory holding thousands of files or
+a long question session cannot blow the context up. The assembled prompt is
+additionally budgeted at 256 KiB: when the sections overflow it, the
+lowest-priority background (question-related files, then the project layout,
+then the directory context) is dropped whole, so every request fits a
+backend's window. A file subject keeps its
+containing directory as background (listing only — sibling contents arrive
+through question-related matches), so explaining one file never drags the whole
+directory into the request.
+
+Inside the AI panel:
+
+| Key | Action |
+|-----|--------|
+| `j` / `k` / `Enter` / `⌫` | Navigate the left pane — the panel re-explains the new selection (debounced) |
+| `:` | Ask a question about the explained file (answers append to a transcript) |
+| `Ctrl+D` / `Ctrl+U` | Scroll the answer |
+| `A` / `Esc` / `Q` | Exit AI mode |
+
+Explanations are cached per project under `$HOME/.local/state/fm` (or
+`$XDG_STATE_HOME/fm`): a mirror of the project path holds a `.fm/ai/` tree,
+keyed by backend, file and question, so revisiting a file is instant and
+caches survive restarts — inside git or not. Entries left by older cache
+locations are migrated on first use.
+
+The backend is chosen by environment variables:
+
+| Env var | Default | Meaning |
+|---------|---------|---------|
+| `FM_AI_CMD` | *(unset)* | Command backend: JSON request on stdin, markdown on stdout (e.g. a wrapper around any CLI). Overrides everything below. |
+| `FM_AI_URL` | `http://localhost:8080/v1` | OpenAI-compatible base URL |
+| `FM_AI_API_KEY` | *(empty)* | Bearer key; leave unset for keyless servers |
+| `FM_AI_MODEL` | `default` | Model name or alias (command wrappers may forward it, e.g. `scripts/pi-ask` and `scripts/devin-ask` pass `--model`) |
+| `FM_AI_TIMEOUT` | `120s` | Per-request timeout |
+
+The bundled wrappers hand the assembled prompt to the CLI without going
+through argv (`scripts/pi-ask` pipes it on stdin, `scripts/devin-ask` writes
+a temp file for `--prompt-file`), so long directory explanations stay inside
+the kernel's per-argument limit (128 KiB) instead of failing with E2BIG.
+
+Example with a custom command backend:
+
+```bash
+export FM_AI_CMD=~/bin/my-llm-wrapper   # reads JSON from stdin, prints markdown
+```
+
 ## Build
 
 ```bash
@@ -148,6 +220,7 @@ make clean    # remove build artifacts
 ```
 cmd/fm/main.go              Entry point (path resolution, panic recovery)
 internal/model/entry.go     Entry type, ReadDir, HumanSize, IsBinary, DirSize, sorting
+internal/ai/                Pluggable LLM backends (OpenAI SSE + command), cache, directory context
 internal/ops/manager.go     Concurrent copy/move/tar operations with progress tracking
 internal/ui/
   app.go                    Root bubbletea model, key handling, layout, file ops
@@ -155,6 +228,8 @@ internal/ui/
   overlay.go                Centered help (?), operations (w) overlays
   info_overlay.go           File info overlay with interactive permission editor
   preview_overlay.go        File preview overlay (text/hex/hex+ascii modes)
+  ai_panel.go               AI panel: right-pane explanations, Q&A transcript, cache wiring
+  markdown.go               Minimal markdown → styled terminal lines renderer
   styles.go                 Lipgloss styles and color palette
   input.go                  Minimal text input for rename/mkdir/search
 ```

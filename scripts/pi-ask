@@ -1,0 +1,37 @@
+#!/bin/sh
+# pi-ask — fm's FM_AI_CMD backend: reads fm's JSON request from stdin,
+# assembles a prompt and prints markdown via pi's print mode.
+#
+# Model selection: FM_AI_MODEL, when set, is passed to pi as --model;
+# otherwise pi uses its own default (settings.json defaultModel).
+#
+# Usage: export FM_AI_CMD=$HOME/bin/pi-ask
+set -eu
+
+req=$(cat)
+
+prompt=$(printf '%s' "$req" | jq -r '
+  (if (.question // "") != "" then "Question: \(.question)\n\n"
+   else "Explain the subject — the file or directory in the ## Subject section below: what it is, what it does, and why. The sections after it are background only; begin with the subject itself, not with a project overview.\n\n"
+   end)
+  + (if .path != "" then "## Subject: " + .path + "\n" else "" end)
+  + (if (.content // "") != "" then "```\n" + .content + "\n```\n\n" else "" end)
+  + (if (.partials // "") != "" then .partials + "\n\n" else "" end)
+  + (if ((.history // []) | length) > 0 then "## Previous exchanges\n" + ([.history[] | "Q: \(.question)\nA: \(.answer)"] | join("\n\n")) + "\n\n" else "" end)
+  + (if .project != "" then "## Project context\n\(.project)\n\n" else "" end)
+  + (if .dir_context != "" then "## Directory context\n\(.dir_context)\n\n" else "" end)
+  + (if .related != "" then "## Related files\n\(.related)\n\n" else "" end)
+  + "Answer in GitHub-flavored markdown, concise but complete."
+')
+
+if [ -n "${FM_AI_MODEL:-}" ]; then
+	set -- --model "$FM_AI_MODEL"
+else
+	set --
+fi
+
+# The prompt travels on stdin, not on argv: a directory explanation can
+# exceed the kernel's per-argument limit (MAX_ARG_STRLEN, 128 KiB) and exec
+# would fail with E2BIG ("argument list too long"). Pi prepends piped stdin
+# to its first prompt.
+printf '%s' "$prompt" | pi --print --no-session "$@"

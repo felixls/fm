@@ -28,8 +28,8 @@ type Pane struct {
 	archiveDir  string // current subdirectory path within the archive (e.g. "src" or "subdir/nested")
 
 	// Remote mount support
-	displayPath       string // label shown in header (e.g. "monster:/root/subdir")
-	displayPrefix     string // if non-empty, prefix for displayPath (e.g. "monster:")
+	displayPath       string // label shown in header (e.g. "myhost:/root/subdir")
+	displayPrefix     string // if non-empty, prefix for displayPath (e.g. "myhost:")
 	remoteRootDisplay string // if non-empty, the remote root path for display (e.g. "/root")
 	remoteRoot        string // if non-empty, navigation cannot go above this path (local mount point)
 
@@ -53,7 +53,7 @@ func NewPane(path string) *Pane {
 // and a navigation boundary (cannot go above root).
 func (p *Pane) SetRemoteRoot(displayPath, root string) {
 	p.remoteRoot = root
-	// Extract prefix (e.g. "monster:" from "monster:/root")
+	// Extract prefix (e.g. "myhost:" from "myhost:/root")
 	if slashIdx := strings.Index(displayPath, "/"); slashIdx >= 0 {
 		p.displayPrefix = displayPath[:slashIdx]
 		p.remoteRootDisplay = displayPath[slashIdx:] // e.g. "/root"

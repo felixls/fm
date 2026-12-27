@@ -1,0 +1,10 @@
+[
+  {
+    "name": "git_cd",
+    "description": "Run git in a specific directory. args = '<dir> <git subcommand> [flags]', e.g. '<dir> status --short', '<dir> add .', '<dir> commit -m \"msg\"'",
+    "command": "git -C",
+    "allowArgs": true,
+    "blockFlags": ["-f", "-F", "--force", "--hard"],
+    "keywords": "git repo directory subdirectory status add commit"
+  }
+]
