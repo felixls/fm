@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +43,12 @@ type Pane struct {
 	showDUSizes bool
 	DUSizes     map[string]int64
 	lastDirMod  time.Time
+
+	// Git working-tree state for this pane's directory, reloaded with it:
+	// the listing decoration and the branch/sync header suffix.
+	git         model.GitInfo
+	gitKinds    map[string]int             // entry name -> 1 changed, 2 untracked
+	gitChildren map[string]model.RepoState // child dirs that are repo roots
 }
 
 // NewPane creates a pane rooted at the given path.
@@ -129,6 +136,28 @@ func (p *Pane) Reload() {
 	// Prepend ".." pseudo-entry for parent navigation.
 	// Hide it when at the remote mount root (cannot go above).
 	atRemoteRoot := p.remoteRoot != "" && p.Path == p.remoteRoot
+
+	// Working-tree decoration; skipped inside archives.
+	p.git, p.gitKinds = model.GitInfo{}, nil
+	p.gitChildren = map[string]model.RepoState{}
+	if !p.inArchive {
+		p.git = model.LoadGitInfo(p.Path)
+		p.gitKinds = gitEntryKinds(p.git, entries)
+		// Child directories that are repo roots show their own state
+		// (synced vs. changed), not the parent repo's subtree state.
+		for _, e := range entries {
+			if !e.IsDir {
+				continue
+			}
+			child := filepath.Join(p.Path, e.Name)
+			if _, err := os.Stat(filepath.Join(child, ".git")); err != nil {
+				continue
+			}
+			if st, ok := model.LoadRepoState(child); ok {
+				p.gitChildren[e.Name] = st
+			}
+		}
+	}
 	if atRemoteRoot {
 		p.Entries = entries
 	} else {
@@ -258,14 +287,19 @@ func (p *Pane) Render(styles Styles, contentWidth, contentHeight int, active boo
 	if active {
 		pathStyle = styles.PathActive
 	}
-	header := truncatePath(p.displayPath, contentWidth)
+	suffix := p.gitHeaderSuffix()
+	headerW := contentWidth - lipgloss.Width(suffix)
+	header := truncatePath(p.displayPath, headerW)
 	if p.inArchive {
 		header = "📦 " + filepath.Base(p.archivePath)
 		if p.archiveDir != "" {
 			header += "/" + p.archiveDir
 		}
 	}
-	headerLine := padRender(pathStyle, header, contentWidth)
+	headerLine := padRender(pathStyle, header, headerW)
+	if suffix != "" {
+		headerLine += styles.GitHeader.Render(suffix)
+	}
 
 	// Separator.
 	sepLine := styles.Separator.Render(strings.Repeat("─", contentWidth))
@@ -329,9 +363,10 @@ func (p *Pane) renderEntry(styles Styles, entry model.Entry, idx, width, sizeCol
 		cursorChar = "*"
 	}
 
-	// Name with icon prefix and directory suffix.
+	// Name with icon prefix, git decoration and directory suffix.
 	icon := fileIcon(entry)
-	name := icon + " " + entry.Name
+	marker, gitStyle := p.gitDecoration(entry, styles)
+	name := icon + " " + entry.Name + marker
 	if entry.IsDir && entry.Name != ".." {
 		name += "/"
 	}
@@ -371,6 +406,11 @@ func (p *Pane) renderEntry(styles Styles, entry model.Entry, idx, width, sizeCol
 	if entry.Name == ".." {
 		nameStyle = styles.ParentEntry
 	}
+	if gitStyle != nil {
+		// The working-tree state outranks the type color: a changed or
+		// untracked entry must read as such at a glance.
+		nameStyle = *gitStyle
+	}
 
 	styledCursor := " "
 	if isCursor || visSelected {
@@ -393,6 +433,104 @@ func (p *Pane) renderEntry(styles Styles, entry model.Entry, idx, width, sizeCol
 		strings.Repeat(" ", sizePad), styledSize)
 
 	return row
+}
+
+// gitDecoration returns the listing marker and name color for an entry
+// against the pane's git state: changed entries get "*", untracked ones
+// "?", and directories of a clean repo turn green.
+func (p *Pane) gitDecoration(entry model.Entry, styles Styles) (string, *lipgloss.Style) {
+	if entry.Name == ".." {
+		return "", nil
+	}
+	if entry.IsDir {
+		// A nested repo root speaks for itself: orange when it has changes
+		// or is out of sync, green when clean and synced.
+		if st, ok := p.gitChildren[entry.Name]; ok {
+			switch {
+			case st.Dirty:
+				return " *", &styles.GitDirtyName
+			case st.Ahead > 0 || st.Behind > 0:
+				return " ⇅", &styles.GitDirtyName
+			default:
+				return "", &styles.GitCleanName
+			}
+		}
+	}
+	if !p.git.Repo {
+		return "", nil
+	}
+	switch p.gitKinds[entry.Name] {
+	case 1:
+		return " *", &styles.GitDirtyName
+	case 2:
+		return " ?", &styles.GitUntrackedName
+	default:
+		if entry.IsDir {
+			return "", &styles.GitCleanName
+		}
+	}
+	return "", nil
+}
+
+// gitHeaderSuffix renders the branch/sync decoration for the pane header,
+// e.g. "  main ↑2 ↓1 ✎" when dirty or "  main ✓" when clean and synced.
+func (p *Pane) gitHeaderSuffix() string {
+	if !p.git.Repo {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("  ")
+	b.WriteString(p.git.Branch)
+	if p.git.Ahead > 0 {
+		b.WriteString(" ↑" + strconv.Itoa(p.git.Ahead))
+	}
+	if p.git.Behind > 0 {
+		b.WriteString(" ↓" + strconv.Itoa(p.git.Behind))
+	}
+	if p.git.Dirty {
+		b.WriteString(" ✎")
+	} else {
+		b.WriteString(" ✓")
+	}
+	return b.String()
+}
+
+// gitEntryKinds classifies each listed entry against the git status:
+// 1 = tracked change, 2 = untracked, 0 = clean. Directory rows aggregate
+// their subtree (the status lists untracked files individually). Porcelain
+// paths are repo-root-relative, so every lookup goes through the entry's
+// full path (git.Prefix + name).
+func gitEntryKinds(git model.GitInfo, entries []model.Entry) map[string]int {
+	kinds := make(map[string]int, len(entries))
+	if !git.Repo {
+		return kinds
+	}
+	for _, e := range entries {
+		full := git.Prefix + e.Name
+		if !e.IsDir {
+			switch {
+			case git.Changed[full]:
+				kinds[e.Name] = 1
+			case git.Untracked[full]:
+				kinds[e.Name] = 2
+			}
+			continue
+		}
+		sub := full + "/"
+		for k := range git.Untracked {
+			if strings.HasPrefix(k, sub) {
+				kinds[e.Name] = 2
+				break
+			}
+		}
+		for k := range git.Changed {
+			if strings.HasPrefix(k, sub) {
+				kinds[e.Name] = 1
+				break
+			}
+		}
+	}
+	return kinds
 }
 
 // entrySizeStr returns the display string for an entry's size column.

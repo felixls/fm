@@ -13,17 +13,21 @@ type Styles struct {
 	InactivePane lipgloss.Style
 
 	// Entries
-	DirName     lipgloss.Style
-	FileName    lipgloss.Style
-	ExecName    lipgloss.Style
-	SymlinkName lipgloss.Style
-	ArchiveName lipgloss.Style
-	SelectedRow lipgloss.Style
-	Cursor      lipgloss.Style
-	CursorName  lipgloss.Style
-	CursorSize  lipgloss.Style
-	Size        lipgloss.Style
-	ParentEntry lipgloss.Style
+	DirName          lipgloss.Style
+	FileName         lipgloss.Style
+	ExecName         lipgloss.Style
+	SymlinkName      lipgloss.Style
+	ArchiveName      lipgloss.Style
+	GitDirtyName     lipgloss.Style
+	GitUntrackedName lipgloss.Style
+	GitCleanName     lipgloss.Style
+	GitHeader        lipgloss.Style
+	SelectedRow      lipgloss.Style
+	Cursor           lipgloss.Style
+	CursorName       lipgloss.Style
+	CursorSize       lipgloss.Style
+	Size             lipgloss.Style
+	ParentEntry      lipgloss.Style
 
 	// Path header
 	PathActive   lipgloss.Style
@@ -69,12 +73,17 @@ func DefaultStyles() Styles {
 		ExecName:    lipgloss.NewStyle().Foreground(lipgloss.Color("#00D4AA")),
 		SymlinkName: lipgloss.NewStyle().Foreground(lipgloss.Color("#C39BD3")),
 		ArchiveName: lipgloss.NewStyle().Foreground(lipgloss.Color("#C39BD3")),
-		SelectedRow: lipgloss.NewStyle().Background(lipgloss.Color("#2A2A3A")),
-		Cursor:      lipgloss.NewStyle().Foreground(lipgloss.Color("#00D4AA")).Bold(true),
-		CursorName:  lipgloss.NewStyle().Foreground(lipgloss.Color("#F0C419")).Bold(true),
-		CursorSize:  lipgloss.NewStyle().Foreground(lipgloss.Color("#F0C419")).Bold(true),
-		Size:        lipgloss.NewStyle().Foreground(lipgloss.Color("#888888")),
-		ParentEntry: lipgloss.NewStyle().Foreground(lipgloss.Color("#666666")),
+
+		GitDirtyName:     lipgloss.NewStyle().Foreground(lipgloss.Color("#F0AD4E")),
+		GitUntrackedName: lipgloss.NewStyle().Foreground(lipgloss.Color("#FF79C6")),
+		GitCleanName:     lipgloss.NewStyle().Foreground(lipgloss.Color("#6BCB77")),
+		GitHeader:        lipgloss.NewStyle().Foreground(lipgloss.Color("#666666")),
+		SelectedRow:      lipgloss.NewStyle().Background(lipgloss.Color("#2A2A3A")),
+		Cursor:           lipgloss.NewStyle().Foreground(lipgloss.Color("#00D4AA")).Bold(true),
+		CursorName:       lipgloss.NewStyle().Foreground(lipgloss.Color("#F0C419")).Bold(true),
+		CursorSize:       lipgloss.NewStyle().Foreground(lipgloss.Color("#F0C419")).Bold(true),
+		Size:             lipgloss.NewStyle().Foreground(lipgloss.Color("#888888")),
+		ParentEntry:      lipgloss.NewStyle().Foreground(lipgloss.Color("#666666")),
 
 		PathActive:   lipgloss.NewStyle().Foreground(lipgloss.Color("#00D4AA")).Bold(true),
 		PathInactive: lipgloss.NewStyle().Foreground(lipgloss.Color("#666666")),

@@ -4,11 +4,152 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/felixls/fm/internal/model"
 )
+
+func TestPaneGitDecorationAndHeader(t *testing.T) {
+	t.Parallel()
+
+	p := NewPane(t.TempDir())
+	p.Entries = []model.Entry{
+		{Name: "..", IsDir: true},
+		{Name: "mod.go"},
+		{Name: "new.go"},
+		{Name: "sub", IsDir: true},
+		{Name: "clean.go"},
+	}
+	p.git = model.GitInfo{
+		Repo:      true,
+		Branch:    "main",
+		Changed:   map[string]bool{"mod.go": true, "sub/x.go": true},
+		Untracked: map[string]bool{"new.go": true},
+		Dirty:     true,
+	}
+	p.gitKinds = gitEntryKinds(p.git, p.Entries[1:])
+
+	out := p.Render(DefaultStyles(), 100, 10, true)
+	for _, want := range []string{"mod.go *", "new.go ?", "sub */", "main", "✎"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered pane missing %q", want)
+		}
+	}
+	if strings.Contains(out, "clean.go *") || strings.Contains(out, "clean.go ?") {
+		t.Error("clean file got a git marker")
+	}
+
+	// A clean, synced repo: the header shows the check mark and nothing in
+	// the listing is marked.
+	p.git = model.GitInfo{Repo: true, Branch: "main"}
+	p.gitKinds = gitEntryKinds(p.git, p.Entries[1:])
+	out = p.Render(DefaultStyles(), 100, 10, true)
+	if !strings.Contains(out, "✓") {
+		t.Error("clean header missing the ✓ mark")
+	}
+	if strings.Contains(out, " *") || strings.Contains(out, " ?") {
+		t.Error("clean listing carries git markers")
+	}
+}
+
+func TestPaneReloadProbesChildRepos(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	child := filepath.Join(parent, "repo")
+	if err := os.Mkdir(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("git", "-C", child, "init", "-q").CombinedOutput() //nolint:noctx // fixed args
+	if err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.Mkdir(filepath.Join(parent, "plain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	p := NewPane(parent)
+	p.Reload()
+
+	if len(p.gitChildren) != 1 {
+		t.Fatalf("gitChildren = %v, want exactly the repo child", p.gitChildren)
+	}
+	if _, ok := p.gitChildren["repo"]; !ok {
+		t.Error("repo child missing from gitChildren")
+	}
+	if _, ok := p.gitChildren["plain"]; ok {
+		t.Error("non-repo child probed")
+	}
+}
+
+func TestPaneGitChildrenDecoration(t *testing.T) {
+	t.Parallel()
+
+	p := NewPane(t.TempDir())
+	p.Entries = []model.Entry{
+		{Name: "..", IsDir: true},
+		{Name: "dirtyproj", IsDir: true},
+		{Name: "syncedproj", IsDir: true},
+		{Name: "behindproj", IsDir: true},
+		{Name: "plain", IsDir: true},
+	}
+	p.gitChildren = map[string]model.RepoState{
+		"dirtyproj":  {Dirty: true},
+		"syncedproj": {},
+		"behindproj": {Behind: 2},
+	}
+	// A nested repo root must not inherit the parent repo's subtree state.
+	p.git = model.GitInfo{Repo: true, Changed: map[string]bool{"plain/x.go": true}}
+	p.gitKinds = gitEntryKinds(p.git, p.Entries[1:])
+
+	out := p.Render(DefaultStyles(), 100, 10, true)
+	for _, want := range []string{"dirtyproj *", "behindproj ⇅", "plain *", "syncedproj/"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered pane missing %q", want)
+		}
+	}
+	if strings.Contains(out, "syncedproj *") || strings.Contains(out, "syncedproj ?") {
+		t.Error("synced child dir got a marker")
+	}
+}
+
+func TestLoadGitInfoKindsAggregatesDirs(t *testing.T) {
+	t.Parallel()
+
+	git := model.GitInfo{
+		Repo:    true,
+		Changed: map[string]bool{"sub/deep/x.go": true},
+	}
+	entries := []model.Entry{{Name: "sub", IsDir: true}, {Name: "other", IsDir: true}}
+	kinds := gitEntryKinds(git, entries)
+	if kinds["sub"] != 1 {
+		t.Errorf("sub kind = %d, want 1 (subtree change)", kinds["sub"])
+	}
+	if _, ok := kinds["other"]; ok {
+		t.Error("other dir should stay clean")
+	}
+
+	// Inside a subdirectory the porcelain paths stay repo-root-relative;
+	// gitEntryKinds must rebuild the frame via git.Prefix.
+	prefixed := model.GitInfo{
+		Repo:    true,
+		Prefix:  "x/",
+		Changed: map[string]bool{"x/sub/deep.go": true, "x/deep.go": true},
+	}
+	pk := gitEntryKinds(prefixed, []model.Entry{{Name: "sub", IsDir: true}, {Name: "deep.go"}, {Name: "other.go"}})
+	if pk["sub"] != 1 {
+		t.Errorf("prefixed sub kind = %d, want 1", pk["sub"])
+	}
+	if pk["deep.go"] != 1 {
+		t.Errorf("prefixed deep.go kind = %d, want 1", pk["deep.go"])
+	}
+	if _, ok := pk["other.go"]; ok {
+		t.Error("prefixed other.go should stay clean")
+	}
+}
 
 func addEntry(t *testing.T, tw *tar.Writer, name, content string) {
 	t.Helper()

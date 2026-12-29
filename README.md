@@ -22,6 +22,7 @@ A terminal dual-pane file manager inspired by Norton Commander, built with Go, b
 - **Shell drop** — press `s` to open `$SHELL` at the current directory
 - **Auto-reload** — panes detect external directory changes and refresh automatically
 - **File icons** — directories, executables, symlinks, and regular files show emoji icons
+- **Git status** — changed entries are marked `*` and untracked ones `?` (directories aggregate their subtree), directories of a clean repo turn green, and the pane header shows the branch with ahead/behind counts and a dirty/clean mark; a nested directory that is itself a repo root shows its own state instead — orange with `*` (changes) or `⇅` (ahead/behind its upstream), green when clean and synced
 - **Vim-style keybindings** — yank, cut, paste, delete, rename, search
 - **AI panel** — press `A` to replace the right pane with an LLM explanation of the file under the cursor (purpose, per-function call stacks), ask follow-up questions with `:`, cached per project under `$HOME/.local/state/fm`
 
@@ -220,6 +221,7 @@ make clean    # remove build artifacts
 ```
 cmd/fm/main.go              Entry point (path resolution, panic recovery)
 internal/model/entry.go     Entry type, ReadDir, HumanSize, IsBinary, DirSize, sorting
+internal/model/git.go        Git working-tree status for the listing decoration (LoadGitInfo)
 internal/ai/                Pluggable LLM backends (OpenAI SSE + command), cache, directory context
 internal/ops/manager.go     Concurrent copy/move/tar operations with progress tracking
 internal/ui/
