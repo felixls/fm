@@ -9,28 +9,38 @@ import (
 	"github.com/felixls/fm/internal/ops"
 )
 
-// renderHelpOverlay renders the keybinding help centered on top of the base view.
-func (a *App) renderHelpOverlay(base string) string {
-	content := a.buildHelpContent()
+// --- Help overlay ---
 
-	box := a.styles.OverlayBorder.
-		Padding(1, 3).
-		Render(content)
+const (
+	// helpMaxBody is the maximum number of body rows shown before scrolling.
+	helpMaxBody = 20
+	// helpMaxInnerW caps the help popup content width.
+	helpMaxInnerW = 60
+	// helpChromeRows is title + search line + separator + hint (plus 2 border).
+	helpChromeRows = 6
+)
 
-	return a.applyOverlay(base, box)
+// helpBinding is a single keybinding row in the help popup.
+type helpBinding struct{ key, desc string }
+
+// helpSection groups bindings under a titled header.
+type helpSection struct {
+	title string
+	binds []helpBinding
 }
 
-func (a *App) buildHelpContent() string {
-	var sb strings.Builder
+// helpLine is one rendered row of the help popup: a blank spacer row,
+// a section header (key holds the title), or a binding.
+type helpLine struct {
+	blank   bool
+	section bool
+	key     string
+	desc    string
+}
 
-	sb.WriteString(a.styles.OverlayTitle.Render("Keybindings"))
-	sb.WriteString("\n\n")
-
-	sections := []struct {
-		title string
-		binds [][2]string
-	}{
-		{"Navigation", [][2]string{
+func helpSections() []helpSection {
+	return []helpSection{
+		{"Navigation", []helpBinding{
 			{"↑ / k", "Move cursor up"},
 			{"↓ / j", "Move cursor down"},
 			{"PgUp / Ctrl+U", "Page up"},
@@ -42,7 +52,7 @@ func (a *App) buildHelpContent() string {
 			{"/", "Search files"},
 			{"n / N", "Next / prev match"},
 		}},
-		{"File Operations", [][2]string{
+		{"File Operations", []helpBinding{
 			{"y", "Yank (copy)"},
 			{"c", "Cut (move)"},
 			{"p", "Paste"},
@@ -54,24 +64,24 @@ func (a *App) buildHelpContent() string {
 			{"P", "Preview file"},
 			{"v", "Visual selection"},
 		}},
-		{"Preview", [][2]string{
-			{"P", "Preview file (raw text or bat if available)"},
+		{"Preview", []helpBinding{
+			{"P", "Preview (raw text or bat)"},
 			{"j/k", "Scroll preview"},
 			{"h/l", "Scroll horizontally"},
 			{"ctrl+d/u", "Half-page scroll"},
 			{"g/G", "Top/bottom of preview"},
 		}},
-		{"Git", [][2]string{
+		{"Git", []helpBinding{
 			{"g p", "git pull origin --recurse-submodules"},
 			{"g g", "Open lazygit"},
 		}},
-		{"AI", [][2]string{
-			{"A", "Toggle AI explanation panel (right pane)"},
-			{":", "Ask a question about the explained file"},
+		{"AI", []helpBinding{
+			{"A", "Toggle AI explanation panel"},
+			{":", "Ask about the explained file"},
 			{"Ctrl+D / Ctrl+U", "Scroll the AI answer"},
 			{"A / Esc / Q", "Exit AI mode"},
 		}},
-		{"View & Other", [][2]string{
+		{"View & Other", []helpBinding{
 			{".", "Toggle hidden files"},
 			{"D", "Toggle disk usage sizes"},
 			{"s", "Open shell at current dir"},
@@ -81,28 +91,234 @@ func (a *App) buildHelpContent() string {
 			{"Ctrl+C", "Quit (no cd)"},
 		}},
 	}
+}
 
-	maxKey := 0
-	for _, sec := range sections {
+// helpFilteredLines returns the help rows matching the current search query.
+// A section header matches its whole section; otherwise a section is shown
+// only when at least one of its bindings matches.
+func (a *App) helpFilteredLines() []helpLine {
+	q := strings.ToLower(strings.TrimSpace(a.helpInput.string()))
+	var out []helpLine
+	for _, sec := range helpSections() {
+		titleHit := q != "" && strings.Contains(strings.ToLower(sec.title), q)
+		var matched []helpLine
 		for _, b := range sec.binds {
-			if len(b[0]) > maxKey {
-				maxKey = len(b[0])
+			if q == "" || titleHit ||
+				strings.Contains(strings.ToLower(b.key), q) ||
+				strings.Contains(strings.ToLower(b.desc), q) {
+				matched = append(matched, helpLine{key: b.key, desc: b.desc})
+			}
+		}
+		if len(matched) > 0 {
+			out = append(out, helpLine{blank: true})
+			out = append(out, helpLine{section: true, key: sec.title})
+			out = append(out, matched...)
+		}
+	}
+	return out
+}
+
+// helpContentSize returns the popup content width and the number of visible
+// body rows. It is shared by the renderer and the click hit-test.
+func (a *App) helpContentSize() (contentW, bodyRows int) {
+	contentW = min(helpMaxInnerW, max(a.width-8, 24))
+	// Never grow taller than the terminal: box = body + chrome (+ border).
+	bodyRows = min(len(a.helpFilteredLines()), helpMaxBody, max(a.height-helpChromeRows, 1))
+	if bodyRows < 1 {
+		bodyRows = 1
+	}
+	return contentW, bodyRows
+}
+
+// renderHelpOverlay renders a compact, searchable keybinding popup centered
+// on top of the base view (herdr-style): `/` starts a filter, the body
+// scrolls with a scrollbar when it overflows.
+func (a *App) renderHelpOverlay(base string) string {
+	content := a.buildHelpContent()
+
+	box := a.styles.OverlayBorder.
+		Padding(0, 2).
+		Render(content)
+
+	return a.applyOverlay(base, box)
+}
+
+func (a *App) buildHelpContent() string {
+	contentW, bodyRows := a.helpContentSize()
+	lines := a.helpFilteredLines()
+	q := strings.TrimSpace(a.helpInput.string())
+
+	// Clamp scroll after a resize or query change.
+	maxScroll := max(len(lines)-bodyRows, 0)
+	if a.helpScroll > maxScroll {
+		a.helpScroll = maxScroll
+	}
+
+	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#00D4AA"))
+	keyStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#7FB3D5"))
+	hlStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#F0C419"))
+	sepStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#444444"))
+
+	var sb strings.Builder
+
+	title := a.styles.OverlayTitle.Render("Keybindings")
+	if q != "" {
+		title += a.styles.OverlayHint.Render(fmt.Sprintf("  (%d matches)", countHelpMatches(lines)))
+	}
+	sb.WriteString(title)
+	sb.WriteString("\n")
+
+	// Search line.
+	sb.WriteString(a.styles.OverlayHint.Render("Search: "))
+	switch {
+	case a.helpSearching:
+		sb.WriteString(a.helpInput.Render(a.styles.Cursor))
+	case q != "":
+		sb.WriteString(q)
+	default:
+		sb.WriteString(a.styles.OverlayHint.Render("/ to filter"))
+	}
+	sb.WriteString("\n")
+
+	sb.WriteString(sepStyle.Render(strings.Repeat("─", contentW)))
+	sb.WriteString("\n")
+
+	// Body viewport.
+	bar := helpScrollbar(a.helpScroll, len(lines), bodyRows)
+	maxKey := helpKeyWidth()
+	descW := contentW - 2 - maxKey - 2
+	if descW < 10 {
+		descW = 10
+	}
+
+	for i := a.helpScroll; i < min(a.helpScroll+bodyRows, len(lines)); i++ {
+		l := lines[i]
+		var row string
+		switch {
+		case l.blank:
+			row = ""
+		case l.section:
+			row = "  " + highlightSub(titleStyle.Render(l.key), q, hlStyle)
+		default:
+			desc := l.desc
+			if lipgloss.Width(desc) > descW {
+				desc = ansi.Truncate(desc, descW, "…")
+			}
+			if q != "" {
+				row = "  " + padToWidth(highlightSub(keyStyle.Render(l.key), q, hlStyle), maxKey) +
+					"  " + highlightSub(desc, q, hlStyle)
+			} else {
+				row = "  " + padToWidth(keyStyle.Render(l.key), maxKey) + "  " + desc
+			}
+		}
+		// Pad every row to a fixed width so the scrollbar column aligns.
+		sb.WriteString(padToWidth(row, contentW-1))
+		sb.WriteString(" ")
+		if j := i - a.helpScroll; j >= 0 && j < len(bar) {
+			sb.WriteString(bar[j])
+		}
+		sb.WriteString("\n")
+	}
+	// Pad short viewports so the box keeps a stable height.
+	for i := max(len(lines)-a.helpScroll, 0); i < bodyRows; i++ {
+		sb.WriteString(strings.Repeat(" ", contentW-1))
+		sb.WriteString(" ")
+		if j := i - a.helpScroll; j >= 0 && j < len(bar) {
+			sb.WriteString(bar[j])
+		}
+		sb.WriteString("\n")
+	}
+	if len(lines) == 0 {
+		sb.WriteString(a.styles.OverlayHint.Render("  No matches"))
+		sb.WriteString(strings.Repeat(" ", max(contentW-10, 1)))
+		sb.WriteString(" \n")
+	}
+
+	sb.WriteString(sepStyle.Render(strings.Repeat("─", contentW)))
+	sb.WriteString("\n")
+	sb.WriteString(a.styles.OverlayHint.Render("/ search  j/k scroll  Esc close"))
+
+	return sb.String()
+}
+
+// padToWidth pads s with spaces up to w display width (ANSI-aware).
+func padToWidth(s string, w int) string {
+	if gap := w - lipgloss.Width(s); gap > 0 {
+		return s + strings.Repeat(" ", gap)
+	}
+	return s
+}
+
+// helpKeyWidth returns the display width of the widest binding key.
+func helpKeyWidth() int {
+	maxKey := 0
+	for _, sec := range helpSections() {
+		for _, b := range sec.binds {
+			if w := lipgloss.Width(b.key); w > maxKey {
+				maxKey = w
 			}
 		}
 	}
+	return maxKey
+}
 
-	for _, sec := range sections {
-		sb.WriteString(lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#7FB3D5")).Render(sec.title))
-		sb.WriteString("\n")
-		for _, b := range sec.binds {
-			fmt.Fprintf(&sb, "  %-*s  %s\n", maxKey, b[0], b[1])
+// countHelpMatches counts binding rows in the filtered help lines.
+func countHelpMatches(lines []helpLine) int {
+	n := 0
+	for _, l := range lines {
+		if !l.section && !l.blank {
+			n++
 		}
-		sb.WriteString("\n")
 	}
+	return n
+}
 
-	sb.WriteString(a.styles.OverlayHint.Render("Press ? or Esc to close"))
+// helpScrollbar returns one char per visible body row: a filled block for the
+// thumb, a dim track elsewhere. Returns a blank column when everything fits.
+func helpScrollbar(scroll, total, visible int) []string {
+	if total <= visible {
+		return make([]string, visible)
+	}
+	thumb := max(visible*visible/total, 1)
+	if thumb > visible {
+		thumb = visible
+	}
+	start := scroll * (visible - thumb) / (total - visible)
 
-	return sb.String()
+	thumbStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#00D4AA"))
+	trackStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#333333"))
+
+	out := make([]string, visible)
+	for i := range out {
+		if i >= start && i < start+thumb {
+			out[i] = thumbStyle.Render("█")
+		} else {
+			out[i] = trackStyle.Render("│")
+		}
+	}
+	return out
+}
+
+// highlightSub wraps every case-insensitive occurrence of sub in s with the
+// given style.
+func highlightSub(s, sub string, style lipgloss.Style) string {
+	if sub == "" {
+		return s
+	}
+	low, lsub := strings.ToLower(s), strings.ToLower(sub)
+	var out strings.Builder
+	i := 0
+	for {
+		j := strings.Index(low[i:], lsub)
+		if j < 0 {
+			out.WriteString(s[i:])
+			return out.String()
+		}
+		j += i
+		out.WriteString(s[i:j])
+		out.WriteString(style.Render(s[j : j+len(lsub)]))
+		i = j + len(lsub)
+	}
 }
 
 // renderJobsOverlay renders the operations list centered on top of the base view.

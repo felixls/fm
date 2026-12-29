@@ -144,10 +144,15 @@ type App struct {
 	flash     string
 	flashTime time.Time
 
-	showHelp   bool
-	showJobs   bool
-	showInfo   bool
-	jobsCursor int
+	// Help popup state: helpInput is the search query, helpSearching is true
+	// while the search field has focus.
+	showHelp      bool
+	helpInput     textInput
+	helpSearching bool
+	helpScroll    int
+	showJobs      bool
+	showInfo      bool
+	jobsCursor    int
 
 	infoPath   string
 	infoFi     os.FileInfo
@@ -428,6 +433,12 @@ func (a *App) handleWheel(msg tea.MouseMsg) (bool, tea.Model) {
 			}
 			return true, a
 		}
+		if a.showHelp {
+			if a.helpScroll > 0 {
+				a.helpScroll--
+			}
+			return true, a
+		}
 		if a.showPreview {
 			if a.previewOffset > 0 {
 				a.previewOffset--
@@ -441,6 +452,11 @@ func (a *App) handleWheel(msg tea.MouseMsg) (bool, tea.Model) {
 		if a.aiActive {
 			a.aiFollow = false
 			a.aiScroll++
+			return true, a
+		}
+		if a.showHelp {
+			_, visible := a.helpContentSize()
+			a.helpScroll = min(a.helpScroll+1, max(len(a.helpFilteredLines())-visible, 0))
 			return true, a
 		}
 		if a.showPreview {
@@ -461,9 +477,50 @@ func (a *App) handleWheel(msg tea.MouseMsg) (bool, tea.Model) {
 // --- Key handlers ---
 
 func (a *App) handleHelpOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Search mode: every key feeds the query.
+	if a.helpSearching {
+		switch msg.String() {
+		case "esc", "enter":
+			a.helpSearching = false
+		case "ctrl+u":
+			a.helpInput = newTextInput("")
+			a.helpScroll = 0
+		case "backspace":
+			a.helpInput.deleteBack()
+			a.helpScroll = 0
+		case "left":
+			a.helpInput.moveLeft()
+		case "right":
+			a.helpInput.moveRight()
+		default:
+			for _, r := range msg.Runes {
+				a.helpInput.insert(r)
+			}
+			a.helpScroll = 0
+		}
+		return a, nil
+	}
+
+	_, visible := a.helpContentSize()
+	maxScroll := max(len(a.helpFilteredLines())-visible, 0)
+
 	switch msg.String() {
 	case "esc", "?", "q", "ctrl+c":
 		a.showHelp = false
+	case "/":
+		a.helpSearching = true
+	case "j", "down":
+		a.helpScroll = min(a.helpScroll+1, maxScroll)
+	case "k", "up":
+		a.helpScroll = max(a.helpScroll-1, 0)
+	case "ctrl+d":
+		a.helpScroll = min(a.helpScroll+max(visible/2, 1), maxScroll)
+	case "ctrl+u":
+		a.helpScroll = max(a.helpScroll-max(visible/2, 1), 0)
+	case "g":
+		a.helpScroll = 0
+	case "G":
+		a.helpScroll = maxScroll
 	}
 	return a, nil
 }
@@ -618,6 +675,9 @@ func (a *App) handleBrowseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "?":
 		a.showHelp = true
+		a.helpSearching = false
+		a.helpInput = newTextInput("")
+		a.helpScroll = 0
 		return a, nil
 
 	case "w":
@@ -854,12 +914,15 @@ func (a *App) isInsideOverlay(row, col int) bool {
 	var boxW int
 
 	// Reconstruct overlay dimensions from the same logic as the render functions.
-	if a.showHelp || a.showJobs {
-		// Help and jobs overlays use default border padding.
-		content := a.buildHelpContent()
-		if a.showJobs {
-			content = a.buildJobsContent()
-		}
+	switch {
+	case a.showHelp:
+		// Help popup: Padding(0, 2) adds 4 columns; border adds 2 more.
+		// Body rows + 4 chrome lines + 2 border lines.
+		contentW, bodyRows := a.helpContentSize()
+		boxW = contentW + 6
+		boxLines = bodyRows + helpChromeRows
+	case a.showJobs:
+		content := a.buildJobsContent()
 		lines := strings.Split(content, "\n")
 		boxLines = len(lines) + 2 // +2 for border
 		for _, l := range lines {
@@ -867,7 +930,7 @@ func (a *App) isInsideOverlay(row, col int) bool {
 				boxW = w + 2
 			}
 		}
-	} else if a.showInfo {
+	case a.showInfo:
 		content := a.buildInfoContent()
 		lines := strings.Split(content, "\n")
 		boxLines = len(lines) + 2
