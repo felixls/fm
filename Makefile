@@ -31,7 +31,7 @@ watch: ## Build and watch for changes (requires air)
 
 .PHONY: test
 test: ## Run all tests
-	gotest ./...
+	go test ./...
 
 .PHONY: lint
 lint: ## Run golangci-lint
