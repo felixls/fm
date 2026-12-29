@@ -117,8 +117,8 @@ fm() {
 | `D` | Toggle disk usage sizes for directories |
 | `s` | Open shell at current directory |
 | `g p` | git pull origin --recurse-submodules (in current directory) |
-| `g g` | Open lazygit (in current directory) |
-| `f` | Recursive search via fzf |
+| `g g` | Open lazygit in an overlay (in current directory) |
+| `f` | Recursive search via fzf in an overlay |
 | `/` | Search files (fuzzy, live as you type) |
 | `n` / `N` | Next / previous search match |
 | `?` | Show help overlay |
@@ -157,7 +157,7 @@ Press `v` to enter visual mode. Move the cursor to extend the selection, then pr
 
 Press `/` to start a fuzzy search. Results match as you type (fuzzy subsequence — `gosu` matches `go.sum`). Press `Enter` to confirm, then use `n`/`N` to jump between matches. `Esc` cancels and restores the cursor.
 
-For recursive search across subdirectories, press `f` to launch fzf. Selecting a file navigates the active pane to its directory and positions the cursor on it.
+For recursive search across subdirectories, press `f` to launch fzf in an overlay. Selecting a file navigates the active pane to its directory and positions the cursor on it.
 
 ### Disk usage
 

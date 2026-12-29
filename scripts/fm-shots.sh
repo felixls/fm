@@ -27,7 +27,7 @@ shot() {
 shot 01-browse jjjjjjjjjjjjj
 shot 02-preview jjjjjjjjjjjjjjP
 shot 03-info jjjjjjjjjjjjji
-shot 04-help "?" size=110x60
+shot 04-help "?"
 shot 05-search /pane
 shot 06-visual jjjjjjjjjjjjjvj
 shot 07-ai A "fmcmd=bash $PWD/scripts/fake-ask"

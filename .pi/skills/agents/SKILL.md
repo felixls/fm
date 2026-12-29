@@ -30,7 +30,8 @@ Single test: `go test ./internal/ui/ -run TestPaneAt -count=1`. Full reference: 
 
 ## Non-obvious things that change how you work here
 
-- **External commands go through `tea.ExecProcess`** (editor, `$SHELL`, fzf, lazygit) — the TUI suspends and resumes with a `*DoneMsg`; the handler must re-trigger reload/navigation. New external-command features must follow this pattern, not plain goroutines.
+- **External commands go through `tea.ExecProcess`** (editor, `$SHELL`) — the TUI suspends and resumes with a `*DoneMsg`; the handler must re-trigger reload/navigation. New external-command features must follow this pattern, not plain goroutines.
+- **lazygit and fzf are the exceptions**: they run embedded in a pty + virtual-terminal overlay (`internal/ui/term_overlay.go`, 80% centered box) instead of `tea.ExecProcess`. Background goroutines push into the event loop via `App.SetSend`/`a.send` (wired to `tea.Program.Send` in `main.go`); keys/mouse are forwarded to the emulator while a session is open.
 - **Ops run in goroutines**; the UI polls progress at 200ms and re-schedules `waitForOpDone(opMgr.Done())` after every `opDoneMsg`. Forgetting the re-schedule = UI stops updating.
 - **Pane 0 = left, 1 = right**; paste always targets the *inactive* pane (`1 - active`).
 - **`..` pseudo-entry** at index 0 of every pane — must never be yank/cut/deleted/renamed.

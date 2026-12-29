@@ -2,6 +2,7 @@ package ui
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -43,7 +44,9 @@ type gitPullDoneMsg struct {
 	err error
 }
 
-type lazygitDoneMsg struct{}
+type lazygitDoneMsg struct{ err error }
+
+type fzfDoneMsg struct{ err error }
 
 type fzfResultMsg struct {
 	path string
@@ -162,6 +165,19 @@ type App struct {
 	infoSHA256     string
 	infoSHA256Busy bool
 
+	// Lazygit overlay: an embedded pty-backed terminal session rendering
+	// lazygit inside a centered box (see term_overlay.go). Nil when closed.
+	lazySession *termSession
+
+	// Fzf overlay: an embedded fzf session for recursive search (f).
+	// fzfDir is the directory fzf was started in. Nil when closed.
+	fzfSession *termSession
+	fzfDir     string
+
+	// send lets background goroutines push messages into the event loop;
+	// main wires it to tea.Program.Send.
+	send func(tea.Msg)
+
 	showPreview     bool
 	previewPath     string
 	previewFi       os.FileInfo
@@ -246,6 +262,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		a.width = msg.Width
 		a.height = msg.Height
+		a.resizeTermOverlays()
 		return a, nil
 
 	case tickMsg:
@@ -302,9 +319,21 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.reloadPane(a.active)
 		return a, nil
 
+	case termOutputMsg:
+		// The embedded terminal changed; the next View pass re-renders it.
+		return a, nil
+
 	case lazygitDoneMsg:
+		a.lazySession = nil
+		if msg.err != nil {
+			a.setFlash(fmt.Sprintf("lazygit: %v", msg.err))
+		}
 		a.reloadPane(a.active)
-		return a, tea.Batch(tea.EnterAltScreen, tea.EnableMouseCellMotion)
+		return a, nil
+
+	case fzfDoneMsg:
+		a.finishFzf(msg)
+		return a, nil
 
 	case duResultMsg:
 		a.panes[msg.paneIdx].DUSizes = msg.sizes
@@ -329,9 +358,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.handleAIMsg(msg)
 
 	case tea.MouseMsg:
+		if a.forwardTermMouse(msg) {
+			return a, nil
+		}
 		return a.handleMouse(msg)
 
 	case tea.KeyMsg:
+		if a.forwardTermKey(msg) {
+			return a, nil
+		}
 		if a.showHelp {
 			return a.handleHelpOverlayKey(msg)
 		}
@@ -383,6 +418,12 @@ func (a *App) View() string {
 
 	base := a.renderBase()
 
+	if a.fzfSession != nil {
+		return a.renderTermOverlay(base, a.fzfSession)
+	}
+	if a.lazySession != nil {
+		return a.renderTermOverlay(base, a.lazySession)
+	}
 	if a.showHelp {
 		return a.renderHelpOverlay(base)
 	}
@@ -1746,8 +1787,66 @@ func (a *App) handleInfoOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (a *App) activePane() *Pane { return a.panes[a.active] }
 
+// resizeTermOverlays resizes any open embedded terminal overlay (fzf,
+// lazygit) to the new terminal dimensions.
+func (a *App) resizeTermOverlays() {
+	w, h := termInnerSize(a.width, a.height)
+	if a.lazySession != nil {
+		a.lazySession.resize(w, h)
+	}
+	if a.fzfSession != nil {
+		a.fzfSession.resize(w, h)
+	}
+}
+
+// finishFzf closes an embedded fzf overlay and navigates to the selected
+// path. fzf exits 0 when an item was accepted, 130 on esc/ctrl-c (cancel).
+func (a *App) finishFzf(msg fzfDoneMsg) {
+	s := a.fzfSession
+	a.fzfSession = nil
+	if msg.err != nil || s == nil || s.capture == nil {
+		return
+	}
+	a.handleFzfResult(fzfResultMsg{
+		path: fzfSelection(s.capture.String()),
+		dir:  a.fzfDir,
+	})
+}
+
+// forwardTermMouse sends a mouse event to an open embedded terminal overlay
+// (fzf or lazygit), reporting whether it consumed the event.
+func (a *App) forwardTermMouse(msg tea.MouseMsg) bool {
+	if a.fzfSession != nil {
+		a.handleTermMouse(a.fzfSession, msg)
+		return true
+	}
+	if a.lazySession != nil {
+		a.handleTermMouse(a.lazySession, msg)
+		return true
+	}
+	return false
+}
+
+// forwardTermKey sends a key event to an open embedded terminal overlay
+// (fzf or lazygit), reporting whether it consumed the event.
+func (a *App) forwardTermKey(msg tea.KeyMsg) bool {
+	if a.fzfSession != nil {
+		a.handleTermKey(a.fzfSession, msg)
+		return true
+	}
+	if a.lazySession != nil {
+		a.handleTermKey(a.lazySession, msg)
+		return true
+	}
+	return false
+}
+
 // QuitWithCD returns true if the user quit with alt+q (cd to active dir on exit).
 func (a *App) QuitWithCD() bool { return a.quitWithCD }
+
+// SetSend wires an external message sender (tea.Program.Send) so background
+// goroutines, like the lazygit overlay's pty reader, can feed the event loop.
+func (a *App) SetSend(send func(tea.Msg)) { a.send = send }
 
 // ActiveDir returns the absolute path of the active pane's directory.
 func (a *App) ActiveDir() string { return a.activePane().Path }
@@ -1839,7 +1938,9 @@ func (a *App) gitPull() (tea.Model, tea.Cmd) {
 	}
 }
 
-// openLazygit runs lazygit over the TUI in the pane's current directory.
+// openLazygit opens lazygit in a centered overlay (80% of the screen) backed
+// by a pty and a virtual terminal, instead of suspending the TUI via
+// tea.ExecProcess.
 func (a *App) openLazygit() (tea.Model, tea.Cmd) {
 	if _, err := exec.LookPath("lazygit"); err != nil {
 		a.setFlash("lazygit not found")
@@ -1850,12 +1951,21 @@ func (a *App) openLazygit() (tea.Model, tea.Cmd) {
 		a.setFlash("lazygit: not available in archive")
 		return a, nil
 	}
-	dir := p.Path
+	w, h := termInnerSize(a.width, a.height)
 	c := exec.Command("lazygit") //nolint:gosec,noctx // fixed binary
-	c.Dir = dir
-	return a, tea.ExecProcess(c, func(_ error) tea.Msg {
-		return lazygitDoneMsg{}
-	})
+	c.Dir = p.Path
+	if os.Getenv("TERM") == "" {
+		c.Env = append(os.Environ(), "TERM=xterm-256color")
+	}
+	s, err := newTermSession(c, w, h, a.send)
+	if err != nil {
+		a.setFlash(fmt.Sprintf("lazygit: %v", err))
+		return a, nil
+	}
+	s.done = func(err error) tea.Msg { return lazygitDoneMsg{err: err} }
+	a.lazySession = s
+	s.start()
+	return a, nil
 }
 
 // handleShell suspends the TUI and drops into $SHELL at the current directory.
@@ -1872,30 +1982,35 @@ func (a *App) handleShell() (tea.Model, tea.Cmd) {
 	})
 }
 
-// handleFzf suspends the TUI and runs fzf for recursive file finding.
+// handleFzf opens an embedded fzf overlay for recursive file finding. The
+// selected path is recovered from fzf's stdout stream when it exits 0.
 func (a *App) handleFzf() (tea.Model, tea.Cmd) {
 	if _, err := exec.LookPath("fzf"); err != nil {
 		a.setFlash("fzf not found")
 		return a, nil
 	}
-	dir := a.activePane().Path
-	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("fm-fzf-%d", time.Now().UnixNano()))
-	c := exec.Command("sh", "-c", fmt.Sprintf( //nolint:gosec,noctx // fzf integration, tmpFile is safe
-		`(fd --type f --type d 2>/dev/null || find . \( -type f -o -type d \)) | fzf > %q`, tmpFile))
+	p := a.activePane()
+	dir := p.Path
+	w, h := termInnerSize(a.width, a.height)
+	c := exec.Command("sh", "-c", //nolint:gosec,noctx // fixed pipeline
+		`(fd --type f --type d 2>/dev/null || find . \( -type f -o -type d \)) | fzf`)
 	c.Dir = dir
 	// termenv asks tmux for the terminal size via `tmux display-message -p`,
 	// which fails with "no current client" when the pane has no attached
 	// client (detached session, or an attach elsewhere); an empty TMUX makes
 	// termenv fall back to the ioctl size instead.
 	c.Env = append(os.Environ(), "TMUX=")
-	return a, tea.ExecProcess(c, func(_ error) tea.Msg {
-		result := ""
-		if data, e := os.ReadFile(tmpFile); e == nil {
-			result = strings.TrimSpace(string(data))
-		}
-		os.Remove(tmpFile)
-		return fzfResultMsg{path: result, dir: dir}
-	})
+	s, err := newTermSession(c, w, h, a.send)
+	if err != nil {
+		a.setFlash(fmt.Sprintf("fzf: %v", err))
+		return a, nil
+	}
+	s.capture = &bytes.Buffer{}
+	s.done = func(err error) tea.Msg { return fzfDoneMsg{err: err} }
+	a.fzfSession = s
+	a.fzfDir = dir
+	s.start()
+	return a, nil
 }
 
 // handleFzfResult navigates the active pane to the fzf-selected path.

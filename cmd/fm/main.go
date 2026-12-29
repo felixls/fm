@@ -119,6 +119,7 @@ func run() int {
 	}
 
 	p := tea.NewProgram(app, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	app.SetSend(p.Send)
 	finalModel, err := p.Run()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error running TUI: %v\n", err)
