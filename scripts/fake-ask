@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Deterministic markdown answer for the AI panel screenshots: ignores the
+# Request JSON on stdin and streams a fixture that exercises the markdown
+# renderer (headings, bullets, bold, inline code, fenced code, table).
+cat <<'EOF'
+# Subject explanation (screenshot fixture)
+
+The AI panel renders the backend's **markdown**: headings, bullets,
+`inline code`, bold text and fenced blocks.
+
+```go
+func Explain(ctx context.Context, req Request) error {
+	return nil
+}
+```
+
+| Property   | Value        |
+|------------|--------------|
+| backend    | fake-ask     |
+| cached     | on disk      |
+| scrollable | ctrl+d/u     |
+EOF

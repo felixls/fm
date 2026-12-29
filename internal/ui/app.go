@@ -1820,6 +1820,11 @@ func (a *App) handleFzf() (tea.Model, tea.Cmd) {
 	c := exec.Command("sh", "-c", fmt.Sprintf( //nolint:gosec,noctx // fzf integration, tmpFile is safe
 		`(fd --type f --type d 2>/dev/null || find . \( -type f -o -type d \)) | fzf > %q`, tmpFile))
 	c.Dir = dir
+	// termenv asks tmux for the terminal size via `tmux display-message -p`,
+	// which fails with "no current client" when the pane has no attached
+	// client (detached session, or an attach elsewhere); an empty TMUX makes
+	// termenv fall back to the ioctl size instead.
+	c.Env = append(os.Environ(), "TMUX=")
 	return a, tea.ExecProcess(c, func(_ error) tea.Msg {
 		result := ""
 		if data, e := os.ReadFile(tmpFile); e == nil {

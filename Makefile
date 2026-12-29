@@ -41,6 +41,23 @@ lint: ## Run golangci-lint
 fmt: ## Apply the golangci-lint formatters (gci, gofmt, gofumpt, goimports)
 	./bin/golangci-lint fmt ./...
 
+.PHONY: giflab
+giflab: ## Measure gif size across agg flag combinations (lab)
+	bash scripts/gif-lab.sh "${cast:-/tmp/fm-tour.cast}"
+
+.PHONY: shots
+shots: build ## Regenerate the screenshots/ gallery (dir=)
+	bash scripts/fm-shots.sh "$(or $(dir),$(PWD))"
+
+.PHONY: tour
+tour: build ## Record a feature tour of fm into fm.gif (make tour [tdir=...])
+	bash scripts/fm-tour.sh "$(or $(tdir),$(PWD))"
+
+.PHONY: shot
+shot: build ## Run fm in tmux and capture it to /tmp/fm-shot.html (make shot dir=~/dev keys="j Enter" fmcmd=... size=110x60 scale=2)
+	FM_AI_CMD="$(fmcmd)" FM_SHOT_SIZE="$(or $(size),110x32)" FM_SHOT_SCALE="$(or $(scale),2)" \
+		bash scripts/fm-shot.sh "$(or $(dir),$(HOME))" $(keys)
+
 .PHONY: tidy
 tidy: ## Run go mod tidy
 	go mod tidy

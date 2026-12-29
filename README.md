@@ -1,30 +1,63 @@
 # fm
 
-A terminal dual-pane file manager inspired by Norton Commander, built with Go, bubbletea, and lipgloss.
+> **A dual-pane terminal file manager with an AI sidekick.**
+> Norton-Commander-style two-pane browsing, vim keybindings and git status at
+> a glance — then press `A` and let an LLM explain the file under the cursor.
 
-## Features
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go 1.27+](https://img.shields.io/badge/Go-1.27+-00ADD8.svg)](go.mod)
+
+Built with Go, bubbletea, and lipgloss.
+
+![fm feature tour](fm.gif)
+
+*The whole tour in ~50 seconds: browse, fuzzy search, an fzf jump, a live AI
+explanation and follow-up question, preview, visual mode, du sizes, tar — and
+a SQLite file handed off to sqlvim.*
+
+## See it
+
+<a href="screenshots/README.md"><img src="screenshots/01-browse.png" width="720" alt="fm two-pane browse with git status"></a>
+
+**[All screenshots →](screenshots/README.md)** — preview, info, help, search,
+visual mode, the AI panel and the du view; click any thumbnail to expand it.
+
+| [<img src="screenshots/07-ai.png" width="300" alt="AI panel">](screenshots/README.md) | [<img src="screenshots/04-help.png" width="300" alt="help overlay">](screenshots/README.md) | [<img src="screenshots/06-visual.png" width="300" alt="visual mode">](screenshots/README.md) |
+|:---:|:---:|:---:|
+| **AI panel** — `A` | **Help** — `?` | **Visual mode** — `v` |
+
+## Highlights
+
+**Browse and navigate**
 
 - **Dual-pane layout** — two independent directory views side by side
-- **Human-readable sizes** — files show sizes in KiB/MiB/GiB on the right
-- **Concurrent operations** — copy and move run in parallel goroutines with live progress
-- **Progress bar** — bottom-left progress display with overall percentage and operation count
-- **Operations overlay** — press `w` to see all copy/move operations and their status
-- **Auto-rename on collision** — pasting into a name conflict creates `file (1).ext`, `file (2).ext`, etc.
-- **Editor integration** — pressing enter on a file opens `$VISUAL`/`$EDITOR` (fallback: `vi`). `.db` or `.sqlite` files open with `sqlvim` automatically.
-- **Large file confirmation** — files larger than 10 MB prompt before opening
-- **Tar archiving** — press `t` to archive selected files/dirs into `.tar.gz`
-- **File info & permissions** — press `i` to view attributes and interactively edit permissions
-- **File preview** — press `P` to preview files in a text/hex overlay with scrolling
-- **Fuzzy search** — press `/` to search files (fuzzy subsequence matching, like fzf)
-- **Recursive search** — press `f` to find files across subdirectories via fzf
-- **Hidden files toggle** — press `.` to show/hide dotfiles
-- **Disk usage view** — press `D` to show du-style sizes for directories
-- **Shell drop** — press `s` to open `$SHELL` at the current directory
-- **Auto-reload** — panes detect external directory changes and refresh automatically
-- **File icons** — directories, executables, symlinks, and regular files show emoji icons
-- **Git status** — changed entries are marked `*` and untracked ones `?` (directories aggregate their subtree), directories of a clean repo turn green, and the pane header shows the branch with ahead/behind counts and a dirty/clean mark; a nested directory that is itself a repo root shows its own state instead — orange with `*` (changes) or `⇅` (ahead/behind its upstream), green when clean and synced
 - **Vim-style keybindings** — yank, cut, paste, delete, rename, search
-- **AI panel** — press `A` to replace the right pane with an LLM explanation of the file under the cursor (purpose, per-function call stacks), ask follow-up questions with `:`, cached per project under `$HOME/.local/state/fm`
+- **File icons** — emoji icons for directories, executables, symlinks and archives
+- **Fuzzy search** — `/` matches as you type (fuzzy subsequence, like fzf); `f` launches fzf for recursive search
+- **Hidden files toggle** — `.` shows/hides dotfiles; panes **auto-reload** on external changes
+- **Human-readable sizes** — KiB/MiB/GiB in the right column; `D` toggles du-style directory sizes
+- **Mouse support** — click, wheel scroll and pane focus (see [Keybindings](#keybindings))
+
+**Git at a glance**
+
+- **Git status** — changed entries are marked `*` and untracked ones `?` (directories aggregate their subtree), directories of a clean repo turn green, and the pane header shows the branch with ahead/behind counts and a dirty/clean mark; a nested directory that is itself a repo root shows its own state instead — orange with `*` (changes) or `⇅` (ahead/behind its upstream), green when clean and synced
+
+**Operate on files**
+
+- **Concurrent operations** — copy and move run in parallel goroutines with a live progress bar; `w` lists every operation and its status
+- **Auto-rename on collision** — pasting into a name conflict creates `file (1).ext`, `file (2).ext`, etc.
+- **Tar archiving** — `t` archives the selection (or the visual-mode marks) into `.tar.gz`
+- **Shell drop** — `s` opens `$SHELL` at the current directory
+
+**Inspect**
+
+- **File preview** — `P` opens a bat-highlighted text/hex overlay with scrolling
+- **File info & permissions** — `i` shows attributes and edits permissions interactively
+- **Editor integration** — Enter opens `$VISUAL`/`$EDITOR` (fallback `vi`); `.db`/`.sqlite` files open in sqlvim automatically; files over 10 MB confirm first
+
+**AI panel**
+
+- **Press `A`** — the right pane becomes a scrollable markdown explanation of the file or directory under the cursor (purpose, per-function call stacks); `:` asks follow-up questions and answers append to a transcript; everything is cached per project. Full details: [AI panel](#ai-panel)
 
 ## Install
 
@@ -134,7 +167,7 @@ Press `D` to toggle du-style sizes for directories. Sizes are computed in backgr
 
 Press `s` to suspend the TUI and drop into `$SHELL` at the current directory. Exit the shell to return to fm.
 
-### AI panel
+## AI panel
 
 Press `A` to open the AI panel: the right pane becomes a scrollable markdown
 explanation of the file (or directory) under the cursor — what the code does,
