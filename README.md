@@ -277,3 +277,7 @@ operation finishes.
 Panes auto-reload when external directory changes are detected (via mtime polling
 at 200ms intervals). Disk usage sizes are computed in background goroutines when
 the du view is enabled.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

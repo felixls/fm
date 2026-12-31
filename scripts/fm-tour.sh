@@ -25,9 +25,9 @@ gif=${GIF:-"$PWD/fm.gif"}
 inner=fmtour-in
 outer=fmtour-out
 
-url=${FM_AI_URL:-http://monster.home.arpa:8000/v1}
-key=${FM_AI_API_KEY:-$(secret RADIANCE_API_KEY)}
-model=${FM_AI_MODEL:-coding-model}
+url=${FM_AI_URL:-http://localhost:8080/v1}
+key=${FM_AI_API_KEY:-}
+model=${FM_AI_MODEL:-default}
 
 # Small showcase database so the sqlvim step has something to open.
 python3 - "$dir" <<'PY'

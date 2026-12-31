@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,7 +21,8 @@ var errHTTPStatus = errors.New("http error status")
 // Options configures the OpenAI-compatible client.
 type Options struct {
 	BaseURL string        // e.g. http://localhost:8080/v1
-	APIKey  string        // bearer token; may be empty for keyless servers
+	APIKey  string        // bearer token; when empty, resolved via Secret
+	Secret  string        // secret name passed to the `secret` command
 	Model   string        // model name or alias
 	Timeout time.Duration // per-request timeout
 }
@@ -28,6 +31,10 @@ type Options struct {
 type OpenAIClient struct {
 	opts Options
 	http *http.Client
+
+	keyOnce sync.Once
+	key     string
+	keyErr  error
 }
 
 // NewOpenAIClient creates a client for the given options.
@@ -47,15 +54,39 @@ func (c *OpenAIClient) ID() string {
 	return "openai:" + c.opts.BaseURL + ":" + c.opts.Model
 }
 
-// apiKey returns the bearer token. An empty APIKey is passed through as-is
-// so keyless servers (e.g. a local ollama) work without configuration.
-func (c *OpenAIClient) apiKey() string {
-	return c.opts.APIKey
+// apiKey returns the bearer token, resolved lazily and cached for the
+// process lifetime: the configured APIKey wins; otherwise, when a secret
+// name is set, `secret <name>` provides one; with neither, the key stays
+// empty so keyless servers work as-is.
+func (c *OpenAIClient) apiKey() (string, error) {
+	c.keyOnce.Do(func() {
+		if c.opts.APIKey != "" {
+			c.key = c.opts.APIKey
+			return
+		}
+		name := c.opts.Secret
+		if name == "" {
+			name = secretName
+		}
+		if name == "" {
+			return
+		}
+		out, err := exec.Command("secret", name).Output() //nolint:noctx // quick credential fetch
+		if err != nil {
+			c.keyErr = fmt.Errorf("resolve %s: %w", name, err)
+			return
+		}
+		c.key = strings.TrimSpace(string(out))
+	})
+	return c.key, c.keyErr
 }
 
 // Explain implements Client by streaming /chat/completions SSE deltas.
 func (c *OpenAIClient) Explain(ctx context.Context, req Request, onChunk func(string)) (string, error) {
-	key := c.apiKey()
+	key, err := c.apiKey()
+	if err != nil {
+		return "", err
+	}
 
 	body, err := json.Marshal(map[string]any{
 		"model":    c.opts.Model,

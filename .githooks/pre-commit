@@ -22,4 +22,11 @@ if [ -n "$(git diff go.mod go.sum)" ]; then
     exit 1
 fi
 
+echo "=== pre-commit: port public checkout ==="
+if [ -f scripts/port-pub.sh ] && [ -d ../fm-pub/.git ]; then
+    bash scripts/port-pub.sh
+else
+    echo "skipped: no scripts/port-pub.sh or ../fm-pub checkout"
+fi
+
 echo "=== pre-commit: all checks passed ==="

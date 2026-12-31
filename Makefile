@@ -16,6 +16,8 @@ install: ## install tools and dependencies
 	GOBIN=${GOBIN} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 	# Configuring git hooks path
 	git config core.hooksPath .githooks
+	# Making helper scripts executable.
+	chmod +x scripts/*
 
 .PHONY: build
 build: ## Build the CLI binary
@@ -57,6 +59,11 @@ tour: build ## Record a feature tour of fm into fm.gif (make tour [tdir=...])
 shot: build ## Run fm in tmux and capture it to /tmp/fm-shot.html (make shot dir=~/dev keys="j Enter" fmcmd=... size=110x60 scale=2)
 	FM_AI_CMD="$(fmcmd)" FM_SHOT_SIZE="$(or $(size),110x32)" FM_SHOT_SCALE="$(or $(scale),2)" \
 		bash scripts/fm-shot.sh "$(or $(dir),$(HOME))" $(keys)
+
+.PHONY: lint-fix
+lint-fix: ## Run golangci-lint with fixes
+	./bin/golangci-lint run --fix ./...
+
 
 .PHONY: tidy
 tidy: ## Run go mod tidy

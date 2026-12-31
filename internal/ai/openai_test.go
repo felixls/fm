@@ -65,7 +65,7 @@ func TestOpenAIExplainHTTPError(t *testing.T) {
 	}
 }
 
-func TestOpenAIAPIKeyCaching(t *testing.T) {
+func TestOpenAIAPIKeyExplicit(t *testing.T) {
 	t.Parallel()
 
 	var gotAuth string
@@ -76,6 +76,7 @@ func TestOpenAIAPIKeyCaching(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// An explicitly configured key is used as-is and cached (sync.Once).
 	c := NewOpenAIClient(Options{BaseURL: srv.URL, APIKey: "explicit", Model: "m"})
 	if _, err := c.Explain(context.Background(), Request{}, func(string) {}); err != nil {
 		t.Fatalf("Explain: %v", err)
@@ -84,9 +85,10 @@ func TestOpenAIAPIKeyCaching(t *testing.T) {
 		t.Errorf("Authorization = %q", gotAuth)
 	}
 
-	// apiKey returns the configured key as-is.
-	if key := c.apiKey(); key != "explicit" {
-		t.Errorf("apiKey = %q", key)
+	// Second call must reuse the resolved key (sync.Once).
+	key, err := c.apiKey()
+	if err != nil || key != "explicit" {
+		t.Errorf("apiKey = %q, %v", key, err)
 	}
 }
 

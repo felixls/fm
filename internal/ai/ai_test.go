@@ -123,7 +123,7 @@ func TestTrimHistory(t *testing.T) {
 }
 
 func TestFromEnvCommandOverride(t *testing.T) {
-	t.Setenv("FM_AI_CMD", "my-llm-wrapper")
+	t.Setenv("FM_AI_CMD", "fake-ask")
 	t.Setenv("FM_AI_URL", "http://example:1/v1")
 
 	c, err := FromEnv()
@@ -134,7 +134,7 @@ func TestFromEnvCommandOverride(t *testing.T) {
 	if !ok {
 		t.Fatalf("FromEnv returned %T, want *CommandClient", c)
 	}
-	if cmd.cmdLine != "my-llm-wrapper" {
+	if cmd.cmdLine != "fake-ask" {
 		t.Errorf("cmdLine = %q", cmd.cmdLine)
 	}
 }

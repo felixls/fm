@@ -75,6 +75,7 @@ const (
 	defaultURL     = "http://localhost:8080/v1"
 	defaultModel   = "default"
 	defaultTimeout = 120 * time.Second
+	secretName     = ""
 )
 
 // systemPrompt instructs every backend about the expected answer format.
@@ -131,6 +132,7 @@ func FromEnv() (Client, error) {
 	return NewOpenAIClient(Options{
 		BaseURL: baseURL,
 		APIKey:  strings.TrimSpace(os.Getenv("FM_AI_API_KEY")),
+		Secret:  secretName,
 		Model:   modelName,
 		Timeout: timeout,
 	}), nil
