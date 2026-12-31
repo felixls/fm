@@ -177,6 +177,11 @@ func (a *App) handleAIMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case aiChunkMsg:
 		if v.gen == a.aiGen {
 			a.aiAnswer.WriteString(v.text)
+			// Tool status lines ("> 🧠 name…") surface in the panel title so
+			// memory activity stays visible while the request runs.
+			if name, ok := aiToolName(v.text); ok {
+				a.aiToolLabel = name
+			}
 		}
 		return a, a.aiStreamCmd()
 
@@ -195,6 +200,10 @@ func (a *App) handleAIMsg(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if v.err != nil {
 			a.setFlash("✗ ai: " + shortLine(v.err.Error()))
 			return a, nil
+		}
+		if a.aiToolLabel != "" {
+			a.setFlash("🧠 " + a.aiToolLabel)
+			a.aiToolLabel = ""
 		}
 		if v.question == "" {
 			a.aiTurns = nil
@@ -271,6 +280,7 @@ func (a *App) aiStart(path, question string) tea.Cmd {
 	a.aiBusy = true
 	a.aiSubject = path
 	a.aiQuestion = question
+	a.aiToolLabel = ""
 	a.aiAnswer.Reset()
 	a.aiScroll = 0
 	// Only an asked question follows the panel to the newest content; the
@@ -515,6 +525,21 @@ func (a *App) ensureDirBatches(dir string) []ai.FileBatch {
 	return a.aiBatches
 }
 
+// aiToolName extracts the tool name from a streamed tool-status chunk of
+// the form "\n> 🧠 name…\n" (see OpenAIClient.Explain).
+func aiToolName(s string) (string, bool) {
+	i := strings.Index(s, "🧠 ")
+	if i < 0 {
+		return "", false
+	}
+	rest := s[i+len("🧠 "):]
+	if j := strings.Index(rest, "…"); j >= 0 {
+		rest = rest[:j]
+	}
+	rest = strings.TrimSpace(rest)
+	return rest, rest != ""
+}
+
 // --- AI rendering ---
 
 // renderAIPane renders the AI panel that replaces the right pane.
@@ -529,7 +554,11 @@ func (a *App) renderAIPane(width, height int) string {
 		title = "AI — " + filepath.Base(a.aiSubject)
 	}
 	if a.aiBusy {
-		title += "  ⏳ thinking"
+		if a.aiToolLabel != "" {
+			title += "  🧠 " + a.aiToolLabel
+		} else {
+			title += "  ⏳ thinking"
+		}
 	}
 	body = append(body, a.styles.OverlayTitle.Render(
 		ansi.Truncate(title, contentWidth, "…")))

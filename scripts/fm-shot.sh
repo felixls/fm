@@ -16,10 +16,20 @@ tmux kill-session -t "$session" >/dev/null 2>&1 || true
 : > /tmp/fm-shot-cmd.txt
 size=${FM_SHOT_SIZE:-110x32}
 tmux new-session -d -s "$session" -x "${size%x*}" -y "${size#*x}" \
-	-e PATH="$PATH" -e FM_AI_CMD="${FM_AI_CMD:-}" "$PWD/bin/fm $dir"
+	-e PATH="$PATH" -e FM_AI_CMD="${FM_AI_CMD:-}" \
+	-e MEMENTO_URL="${MEMENTO_URL:-}" -e MEMENTO_API_KEY="${MEMENTO_API_KEY:-}" "$PWD/bin/fm $dir"
 sleep 1.5
 
 if [ "$#" -gt 0 ]; then
+	# Expand comma-separated tokens: make cannot express a keys variable
+	# containing spaces, so "jjA,C-d" stands in for two separate keys.
+	expanded=()
+	for tok in "$@"; do
+		IFS=',' read -ra parts <<< "$tok"
+		expanded+=("${parts[@]}")
+	done
+	set -- "${expanded[@]}"
+
 	# tmux would send a multi-char argument as one key event, which fm's
 	# single-char key dispatch ignores: send run-by-run. Named keys
 	# (Enter, Escape, ...) are the exception and go as one event.
@@ -27,7 +37,7 @@ if [ "$#" -gt 0 ]; then
 	idx=0
 	for tok in "$@"; do
 		case $tok in
-		Enter|Escape|Tab|BSpace|Space|Up|Down|Left|Right)
+		Enter|Escape|Tab|BSpace|Space|Up|Down|Left|Right|C-d|C-u|C-b|C-f)
 			tmux send-keys -t "$session" "$tok"
 			;;
 		*)
@@ -43,7 +53,7 @@ if [ "$#" -gt 0 ]; then
 		fi
 		idx=$((idx + 1))
 	done
-	sleep 0.8
+	sleep "${FM_SHOT_WAIT:-0.8}"
 fi
 
 tmux capture-pane -e -p -t "$session" > /tmp/fm-shot.ansi

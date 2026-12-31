@@ -691,3 +691,47 @@ func TestAIDirBatchesCached(t *testing.T) {
 		t.Error("changed directory should rebuild the batch plan")
 	}
 }
+
+func TestAIToolName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"\n> 🧠 memory_add…\n", "memory_add", true},
+		{"> 🧠 memory_search…", "memory_search", true},
+		{"plain answer text", "", false},
+		{"> 🧠 …", "", false},
+	}
+	for _, tt := range tests {
+		got, ok := aiToolName(tt.in)
+		if got != tt.want || ok != tt.ok {
+			t.Errorf("aiToolName(%q) = %q, %v; want %q, %v", tt.in, got, ok, tt.want, tt.ok)
+		}
+	}
+}
+
+func TestAIToolLabelFlashesOnDone(t *testing.T) {
+	t.Parallel()
+
+	app, dir := newTestApp(t)
+	app.aiActive = true
+	app.aiGen = 1
+	app.aiBusy = true
+
+	// A tool status chunk sets the label; the completion flashes it and
+	// clears it.
+	_, _ = app.handleAIMsg(aiChunkMsg{gen: 1, text: "\n> 🧠 memory_add…\n"})
+	if app.aiToolLabel != "memory_add" {
+		t.Fatalf("aiToolLabel = %q, want memory_add", app.aiToolLabel)
+	}
+	_, _ = app.handleAIMsg(aiDoneMsg{gen: 1, path: filepath.Join(dir, "a.go"), text: "answer"})
+	if app.flash != "🧠 memory_add" {
+		t.Errorf("flash = %q, want the tool confirmation", app.flash)
+	}
+	if app.aiToolLabel != "" {
+		t.Errorf("aiToolLabel not cleared: %q", app.aiToolLabel)
+	}
+}

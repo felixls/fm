@@ -109,9 +109,11 @@ A personal knowledge base (Memento) is reachable through five tools:
   queue asynchronously and are not visible immediately.
 
 Use them when the provided context is not enough (project history, earlier
-decisions, user preferences). When you learn a lasting fact, decision or
-convention about the project while explaining, queue it with memory_add.
-Do not call tools when the provided context already answers the question.`
+decisions, user preferences). After answering, if the knowledge base lacks a
+concept that would help future explanations of this project — a new
+convention, decision or architecture note — call memory_add once, with a
+suggested_path such as /projects/<repo>.md. Do not call tools when the
+provided context already answers the question and nothing new was learned.`
 
 // Explain implements Client by streaming /chat/completions SSE deltas. With
 // a Memento client configured it declares the memory tools and runs a
@@ -136,9 +138,17 @@ func (c *OpenAIClient) Explain(ctx context.Context, req Request, onChunk func(st
 			payload["tools"] = mementoTools()
 		}
 		got, calls, err := c.stream(ctx, payload, onChunk)
-		content = got
 		if err != nil {
 			return content, err
+		}
+		// Content accumulates across rounds: the model may answer and then
+		// queue a memory_add in the same turn — the answer must survive the
+		// tool round instead of being replaced by the (often empty) follow-up.
+		if got != "" {
+			if content != "" {
+				content += "\n\n"
+			}
+			content += got
 		}
 		if len(calls) == 0 || round >= maxToolRounds {
 			return content, nil

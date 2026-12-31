@@ -205,6 +205,7 @@ type App struct {
 	aiTurns      []ai.Turn
 	aiSubject    string // path being explained
 	aiQuestion   string // question whose answer is streaming
+	aiToolLabel  string // memory tool in flight ("memory_search"), for the title
 	aiAnswer     strings.Builder
 	aiBusy       bool
 	aiCancel     context.CancelFunc

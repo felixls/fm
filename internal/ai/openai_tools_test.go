@@ -13,12 +13,12 @@ import (
 // toolCallRound emits one SSE response whose only delta is a tool call,
 // split across fragments (id+name in one, arguments in another) — the way
 // OpenAI-compatible servers stream them.
-func toolCallRound(w http.ResponseWriter, index int, id, name, args string) {
+func toolCallRound(w http.ResponseWriter, id, name, args string) {
 	w.Header().Set("Content-Type", "text/event-stream")
-	fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":%d,\"id\":%q,\"function\":{\"name\":%q,\"arguments\":\"\"}}]}}]}\n",
-		index, id, name)
-	fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":%d,\"function\":{\"arguments\":%q}}]}}]}\n",
-		index, args)
+	fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":%q,\"function\":{\"name\":%q,\"arguments\":\"\"}}]}}]}\n",
+		id, name)
+	fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":%q}}]}}]}\n",
+		args)
 	fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n")
 	fmt.Fprint(w, "data: [DONE]\n")
 }
@@ -42,7 +42,7 @@ func TestOpenAIToolCallLoop(t *testing.T) {
 		chatBodies = append(chatBodies, string(body))
 		w.Header().Set("Content-Type", "text/event-stream")
 		if len(chatBodies) == 1 {
-			toolCallRound(w, 0, "call_1", "memory_search", `{"query":"fm"}`)
+			toolCallRound(w, "call_1", "memory_search", `{"query":"fm"}`)
 			return
 		}
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n")
@@ -103,7 +103,7 @@ func TestOpenAIToolRoundCap(t *testing.T) {
 	var requests int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests++
-		toolCallRound(w, 0, "call_x", "memory_search", `{"query":"loop"}`)
+		toolCallRound(w, "call_x", "memory_search", `{"query":"loop"}`)
 	}))
 	defer srv.Close()
 
@@ -136,7 +136,7 @@ func TestOpenAIToolErrorReachesModel(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		chatBodies = append(chatBodies, string(body))
 		if len(chatBodies) == 1 {
-			toolCallRound(w, 0, "c1", "memory_search", `{"query":"x"}`)
+			toolCallRound(w, "c1", "memory_search", `{"query":"x"}`)
 			return
 		}
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n")
@@ -158,5 +158,45 @@ func TestOpenAIToolErrorReachesModel(t *testing.T) {
 	// The dispatch error must be handed back as tool output, not abort.
 	if !strings.Contains(chatBodies[1], "memory_search failed") {
 		t.Errorf("second request = %s, want the tool error as output", chatBodies[1])
+	}
+}
+
+func TestOpenAIToolContentAccumulates(t *testing.T) {
+	t.Parallel()
+
+	// The model answers AND queues memory_add in the same turn: the answer
+	// streamed before the tool call must survive the tool round instead of
+	// being replaced by the (often empty) follow-up.
+	mem := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/add") {
+			fmt.Fprint(w, `{"queued":true,"queue_id":"q9"}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mem.Close()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		// Round 2 carries the tool result ("role":"tool"); the tool schemas
+		// mention memory_add in every request, so they cannot discriminate.
+		if strings.Contains(string(body), `"role":"tool"`) {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"stored.\"}}]}\n")
+			fmt.Fprint(w, "data: [DONE]\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"the answer\"}}]}\n")
+		toolCallRound(w, "c1", "memory_add", `{"content":"x"}`)
+	}))
+	defer srv.Close()
+
+	c := NewOpenAIClient(Options{BaseURL: srv.URL, Model: "m", Memento: NewMemento(mem.URL, "k")})
+	text, err := c.Explain(context.Background(), Request{}, func(string) {})
+	if err != nil {
+		t.Fatalf("Explain: %v", err)
+	}
+	if text != "the answer\n\nstored." {
+		t.Errorf("text = %q, want both rounds' content", text)
 	}
 }
