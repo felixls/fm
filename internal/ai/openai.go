@@ -25,6 +25,10 @@ type Options struct {
 	Secret  string        // secret name passed to the `secret` command
 	Model   string        // model name or alias
 	Timeout time.Duration // per-request timeout
+	// Memento, when non-nil, exposes the Memento memory tools: every chat
+	// request carries their schemas and the client runs a bounded tool-call
+	// loop until the model answers.
+	Memento *Memento
 }
 
 // OpenAIClient streams chat completions from an OpenAI-compatible server.
@@ -49,9 +53,14 @@ func NewOpenAIClient(opts Options) *OpenAIClient {
 	}
 }
 
-// ID implements Client.
+// ID implements Client. The memento suffix keeps cached answers from
+// mixing tool-enabled and tool-less runs.
 func (c *OpenAIClient) ID() string {
-	return "openai:" + c.opts.BaseURL + ":" + c.opts.Model
+	id := "openai:" + c.opts.BaseURL + ":" + c.opts.Model
+	if c.opts.Memento != nil {
+		id += "+memento"
+	}
+	return id
 }
 
 // apiKey returns the bearer token, resolved lazily and cached for the
@@ -81,26 +90,88 @@ func (c *OpenAIClient) apiKey() (string, error) {
 	return c.key, c.keyErr
 }
 
-// Explain implements Client by streaming /chat/completions SSE deltas.
+// maxToolRounds caps the tool-call rounds per explanation: enough for a few
+// searches without letting a stuck model loop forever.
+const maxToolRounds = 4
+
+// mementoToolPrompt extends the system prompt when the Memento KB tools are
+// configured.
+const mementoToolPrompt = `
+
+## Memento knowledge base
+
+A personal knowledge base (Memento) is reachable through five tools:
+- memory_query: LLM-synthesized answer from stored knowledge — the default
+  for retrieving content.
+- memory_search: raw ranked hits (paths/snippets) for discovery.
+- memory_get: full concept content by path.
+- memory_add / memory_update: persist new knowledge or corrections — they
+  queue asynchronously and are not visible immediately.
+
+Use them when the provided context is not enough (project history, earlier
+decisions, user preferences). When you learn a lasting fact, decision or
+convention about the project while explaining, queue it with memory_add.
+Do not call tools when the provided context already answers the question.`
+
+// Explain implements Client by streaming /chat/completions SSE deltas. With
+// a Memento client configured it declares the memory tools and runs a
+// bounded tool-call loop: tool calls are dispatched, their results appended
+// to the conversation, and the request repeated until the model answers.
+// Tool activity streams as ephemeral status lines through onChunk (they are
+// not part of the returned text, so transcript and cache stay clean).
 func (c *OpenAIClient) Explain(ctx context.Context, req Request, onChunk func(string)) (string, error) {
-	key, err := c.apiKey()
-	if err != nil {
-		return "", err
+	msgs := buildMessages(req)
+	if c.opts.Memento != nil {
+		msgs[0].Content += mementoToolPrompt
 	}
 
-	body, err := json.Marshal(map[string]any{
-		"model":    c.opts.Model,
-		"messages": buildMessages(req),
-		"stream":   true,
-	})
+	var content string
+	for round := 0; ; round++ {
+		payload := map[string]any{
+			"model":    c.opts.Model,
+			"messages": msgs,
+			"stream":   true,
+		}
+		if c.opts.Memento != nil && round < maxToolRounds {
+			payload["tools"] = mementoTools()
+		}
+		got, calls, err := c.stream(ctx, payload, onChunk)
+		content = got
+		if err != nil {
+			return content, err
+		}
+		if len(calls) == 0 || round >= maxToolRounds {
+			return content, nil
+		}
+		msgs = append(msgs, chatMessage{Role: "assistant", ToolCalls: calls})
+		for _, tc := range calls {
+			onChunk("\n> 🧠 " + tc.Function.Name + "…\n")
+			result, derr := c.opts.Memento.Dispatch(ctx, tc.Function.Name, tc.Function.Arguments)
+			if derr != nil {
+				result = tc.Function.Name + " failed: " + derr.Error()
+			}
+			msgs = append(msgs, chatMessage{Role: "tool", ToolCallID: tc.ID, Content: result})
+		}
+	}
+}
+
+// stream sends one chat-completions request and consumes its SSE stream,
+// returning the concatenated content and any tool calls the model emitted.
+func (c *OpenAIClient) stream(ctx context.Context, payload map[string]any, onChunk func(string)) (string, []chatToolCall, error) {
+	key, err := c.apiKey()
 	if err != nil {
-		return "", fmt.Errorf("ai: encode request: %w", err)
+		return "", nil, err
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", nil, fmt.Errorf("ai: encode request: %w", err)
 	}
 
 	url := strings.TrimRight(c.opts.BaseURL, "/") + "/chat/completions"
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return "", fmt.Errorf("ai: build request: %w", err)
+		return "", nil, fmt.Errorf("ai: build request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if key != "" {
@@ -109,13 +180,13 @@ func (c *OpenAIClient) Explain(ctx context.Context, req Request, onChunk func(st
 
 	resp, err := c.http.Do(httpReq) //nolint:noctx // context travels in httpReq
 	if err != nil {
-		return "", fmt.Errorf("ai: %w", err)
+		return "", nil, fmt.Errorf("ai: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("ai: %w: %s: %s", errHTTPStatus, resp.Status, strings.TrimSpace(string(data)))
+		return "", nil, fmt.Errorf("ai: %w: %s: %s", errHTTPStatus, resp.Status, strings.TrimSpace(string(data)))
 	}
 
 	return c.readSSE(resp.Body, onChunk)
@@ -125,15 +196,30 @@ func (c *OpenAIClient) Explain(ctx context.Context, req Request, onChunk func(st
 type sseChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content   string             `json:"content"`
+			ToolCalls []sseToolCallDelta `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
 }
 
+// sseToolCallDelta is one fragment of a streamed tool call: OpenAI splits
+// the id, name and arguments across deltas, keyed by index.
+type sseToolCallDelta struct {
+	Index    int    `json:"index"`
+	ID       string `json:"id"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
 // readSSE consumes an SSE stream, emitting delta contents through onChunk
-// until the [DONE] sentinel or EOF, and returns the concatenated text.
-func (c *OpenAIClient) readSSE(r io.Reader, onChunk func(string)) (string, error) {
+// until the [DONE] sentinel or EOF, and returns the concatenated text plus
+// any tool calls the model emitted.
+func (c *OpenAIClient) readSSE(r io.Reader, onChunk func(string)) (string, []chatToolCall, error) {
 	var sb strings.Builder
+	var calls []chatToolCall
+	pos := map[int]int{} // tool-call index → position in calls
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024) //nolint:mnd // allow long deltas
 	for scanner.Scan() {
@@ -150,15 +236,29 @@ func (c *OpenAIClient) readSSE(r io.Reader, onChunk func(string)) (string, error
 			continue // skip keep-alives / partial frames
 		}
 		for _, ch := range chunk.Choices {
-			if ch.Delta.Content == "" {
-				continue
+			if ch.Delta.Content != "" {
+				sb.WriteString(ch.Delta.Content)
+				onChunk(ch.Delta.Content)
 			}
-			sb.WriteString(ch.Delta.Content)
-			onChunk(ch.Delta.Content)
+			for _, d := range ch.Delta.ToolCalls {
+				p, ok := pos[d.Index]
+				if !ok {
+					p = len(calls)
+					pos[d.Index] = p
+					calls = append(calls, chatToolCall{Type: "function"})
+				}
+				if d.ID != "" {
+					calls[p].ID = d.ID
+				}
+				if d.Function.Name != "" {
+					calls[p].Function.Name = d.Function.Name
+				}
+				calls[p].Function.Arguments += d.Function.Arguments
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return sb.String(), fmt.Errorf("ai: read stream: %w", err)
+		return sb.String(), calls, fmt.Errorf("ai: read stream: %w", err)
 	}
-	return sb.String(), nil
+	return sb.String(), calls, nil
 }

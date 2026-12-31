@@ -59,6 +59,7 @@ type Request struct {
 	Related    string `json:"related"`     // files whose names match words in the question
 	Partials   string `json:"partials"`    // per-batch answers to consolidate (batched sessions)
 	Cwd        string `json:"cwd"`         // directory of Path
+	Memento    string `json:"memento"`     // one-line note about the Memento KB when configured
 }
 
 // Client is a pluggable LLM backend.
@@ -102,11 +103,14 @@ subject: consolidate them into a single answer rather than repeating them.`
 
 // FromEnv builds a Client from environment variables:
 //
-//	FM_AI_CMD      command backend (overrides everything below when set)
-//	FM_AI_URL      OpenAI-compatible base URL (default: http://localhost:8080/v1)
-//	FM_AI_API_KEY  bearer key (default: empty — servers that need no key work as-is)
-//	FM_AI_MODEL    model name (default: default)
-//	FM_AI_TIMEOUT  per-request timeout (default: 120s)
+//	FM_AI_CMD       command backend (overrides everything below when set)
+//	FM_AI_URL       OpenAI-compatible base URL (default: http://localhost:8080/v1)
+//	FM_AI_API_KEY   bearer key (default: empty — servers that need no key work as-is)
+//	FM_AI_MODEL     model name (default: default)
+//	FM_AI_TIMEOUT   per-request timeout (default: 120s)
+//
+//	MEMENTO_URL     enables the Memento memory tools on the OpenAI backend
+//	MEMENTO_API_KEY bearer key for the memory API (default: `secret MEMENTO_API_KEY`)
 func FromEnv() (Client, error) {
 	if cmd := strings.TrimSpace(os.Getenv("FM_AI_CMD")); cmd != "" {
 		return NewCommandClient(cmd), nil
@@ -129,19 +133,43 @@ func FromEnv() (Client, error) {
 		timeout = d
 	}
 
+	var memento *Memento
+	if url := strings.TrimSpace(os.Getenv("MEMENTO_URL")); url != "" {
+		memento = NewMemento(url, strings.TrimSpace(os.Getenv("MEMENTO_API_KEY")))
+	}
+
 	return NewOpenAIClient(Options{
 		BaseURL: baseURL,
 		APIKey:  strings.TrimSpace(os.Getenv("FM_AI_API_KEY")),
 		Secret:  secretName,
 		Model:   modelName,
 		Timeout: timeout,
+		Memento: memento,
 	}), nil
 }
 
-// chatMessage is one message in a chat-completions conversation.
+// chatMessage is one message in a chat-completions conversation. ToolCalls
+// and ToolCallID carry the function-calling protocol (assistant tool calls
+// and their results); both are omitted for plain messages.
 type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string         `json:"role"`
+	Content    string         `json:"content"`
+	ToolCalls  []chatToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
+}
+
+// chatToolCall is one function call in an assistant message.
+type chatToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function chatToolCallFunc `json:"function"`
+}
+
+// chatToolCallFunc is the call payload: the function name and its JSON
+// arguments.
+type chatToolCallFunc struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
 }
 
 // buildMessages assembles the chat conversation for a request: the system

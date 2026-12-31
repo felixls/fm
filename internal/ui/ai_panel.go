@@ -401,6 +401,7 @@ func (a *App) aiRun(ctx context.Context, client ai.Client, cache *ai.Cache,
 		Project:    project,
 		Related:    related,
 		Cwd:        dir,
+		Memento:    ai.MementoNote(),
 	}
 	text, err := client.Explain(ctx, req, onChunk)
 	if err != nil {
@@ -473,6 +474,7 @@ func aiRunBatched(ctx context.Context, client ai.Client, cache *ai.Cache,
 		Related:    related,
 		Partials:   strings.TrimSpace(string(parts)),
 		Cwd:        dir,
+		Memento:    ai.MementoNote(),
 	}
 	text, err := client.Explain(ctx, creq, onChunk)
 	if err != nil {
